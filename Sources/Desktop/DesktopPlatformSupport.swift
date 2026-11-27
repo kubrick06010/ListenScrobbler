@@ -18,7 +18,11 @@ enum DesktopPlatformSupport {
     /// The default media-session source for this platform, or nil when the
     /// platform has no adapter yet.
     static func defaultPlayerSource() -> PlayerLineSource? {
-        nil
+#if os(Windows)
+        return WindowsSMTCSource.make()
+#else
+        return nil
+#endif
     }
 
     /// Human-readable checks for `listenscrobbler doctor`.

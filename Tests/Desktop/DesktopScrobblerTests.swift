@@ -135,3 +135,36 @@ final class DesktopScrobbleSessionTests: XCTestCase {
         XCTAssertEqual(scrobbles(session.tick(at: t0.addingTimeInterval(1000))), 0)
     }
 }
+
+final class WindowsSMTCSourceTests: XCTestCase {
+    func testDisplayNamesForCommonAppUserModelIDs() {
+        XCTAssertEqual(WindowsSMTCSource.displayName(forAppUserModelID: "Spotify.exe"), "Spotify")
+        XCTAssertEqual(WindowsSMTCSource.displayName(forAppUserModelID: "SpotifyAB.SpotifyMusic_zpdnekdrzrea0!Spotify"), "Spotify")
+        XCTAssertEqual(WindowsSMTCSource.displayName(forAppUserModelID: "Microsoft.ZuneMusic_8wekyb3d8bbwe!Microsoft.ZuneMusic"), "Media Player")
+        XCTAssertEqual(WindowsSMTCSource.displayName(forAppUserModelID: "AppleInc.AppleMusicWin_nzyj5cx40ttqa!App"), "Apple Music")
+        XCTAssertEqual(WindowsSMTCSource.displayName(forAppUserModelID: "MSEdge"), "Microsoft Edge")
+        XCTAssertEqual(WindowsSMTCSource.displayName(forAppUserModelID: "Strawberry.exe"), "Strawberry")
+        XCTAssertEqual(WindowsSMTCSource.displayName(forAppUserModelID: "Contoso.NewPlayer_abc123!App"), "NewPlayer")
+    }
+
+    func testEncodedCommandIsUTF16LittleEndianBase64OfTheScript() throws {
+        let data = try XCTUnwrap(Data(base64Encoded: WindowsSMTCSource.encodedScript))
+        XCTAssertEqual(String(data: data, encoding: .utf16LittleEndian), WindowsSMTCSource.script)
+        // cmd.exe / CreateProcess limit is 32 767 characters.
+        XCTAssertLessThan(WindowsSMTCSource.encodedScript.count, 30_000)
+    }
+
+    func testUsesWindowsPowerShellFromSystemRoot() {
+        let url = WindowsSMTCSource.powershellURL(environment: ["SystemRoot": "/win"])
+        XCTAssertTrue(url.path.hasSuffix("System32/WindowsPowerShell/v1.0/powershell.exe"))
+        XCTAssertTrue(WindowsSMTCSource.make(powershell: url).arguments.contains("-EncodedCommand"))
+    }
+
+    /// SMTC lines end in CRLF and carry 100 ns ticks converted to µs.
+    func testSnapshotFromHelperOutput() throws {
+        let line = "Playing\tSpotify.exe\tDaft Punk\tInstant Crush\tRandom Access Memories\t337000000\t1500000\r\n"
+        let snapshot = try XCTUnwrap(PlayerSnapshot(line: line))
+        XCTAssertEqual(snapshot.duration, 337, accuracy: 0.001)
+        XCTAssertEqual(snapshot.position ?? -1, 1.5, accuracy: 0.001)
+    }
+}

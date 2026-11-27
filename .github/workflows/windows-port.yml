@@ -1,0 +1,52 @@
+# Experimental Windows port: build, test and smoke-test the SMTC helper on a
+# real Windows runner. Manual or on pushes to the experimental branch only.
+name: windows-port
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [experimental/windows-port]
+
+permissions:
+  contents: read
+
+jobs:
+  build-test:
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: compnerd/gha-setup-swift@main
+        with:
+          branch: swift-6.1-release
+          tag: 6.1-RELEASE
+
+      - name: Build
+        run: swift build -c release --product listenscrobbler
+
+      - name: Test
+        run: swift test
+
+      - name: CLI smoke test
+        shell: pwsh
+        run: |
+          $bin = Join-Path (swift build -c release --show-bin-path) 'listenscrobbler.exe'
+          & $bin --help
+          & $bin doctor
+
+      # Runs the WinRT/SMTC helper for a few seconds. With no media session the
+      # expected output is a single `Stopped` snapshot line; a WinRT failure
+      # shows up as a PowerShell error instead.
+      - name: SMTC helper smoke test
+        shell: pwsh
+        continue-on-error: true
+        run: |
+          $bin = Join-Path (swift build -c release --show-bin-path) 'listenscrobbler.exe'
+          $p = Start-Process $bin -ArgumentList 'watch' -PassThru -NoNewWindow `
+               -RedirectStandardOutput out.txt -RedirectStandardError err.txt
+          Start-Sleep -Seconds 20
+          Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue
+          "--- stdout"; Get-Content out.txt
+          "--- stderr"; Get-Content err.txt
+          if (-not (Select-String -Path out.txt -Pattern '^(Stopped|Playing|Paused)' -Quiet)) { exit 1 }

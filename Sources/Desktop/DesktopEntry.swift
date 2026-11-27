@@ -15,6 +15,7 @@ public enum DesktopEntry {
       listenscrobbler doctor               Check the platform media-session helper
       listenscrobbler run [--dry-run]      Watch the desktop player and scrobble
       listenscrobbler submit --artist A --title T [--album X] [--duration SECONDS]
+      listenscrobbler watch                Print raw snapshot lines from the platform helper (debug)
       listenscrobbler parse                Read snapshot lines on stdin, print events (debug)
 
     The token can also be provided with LISTENBRAINZ_TOKEN.
@@ -99,6 +100,24 @@ public enum DesktopEntry {
                 return 1
             }
 
+        case "watch":
+            guard let source = DesktopPlatformSupport.defaultPlayerSource() else {
+                fail("no media-session adapter for \(DesktopPlatformSupport.platformName) yet")
+                return 1
+            }
+            let process = Process()
+            process.executableURL = source.executableURL
+            process.arguments = source.arguments
+            do {
+                // Inherit stdout/stderr so helper output and errors are visible as-is.
+                try process.run()
+            } catch {
+                fail("cannot start \(source.executableURL.path): \(error.localizedDescription)")
+                return 1
+            }
+            process.waitUntilExit()
+            return process.terminationStatus
+
         case "parse":
             var normalizer = PlayerSnapshotNormalizer()
             var session = DesktopScrobbleSession()
@@ -155,8 +174,7 @@ public enum DesktopEntry {
 
     static func log(_ message: String) {
         let stamp = ISO8601DateFormatter().string(from: Date())
-        print("[\(stamp)] \(message)")
-        fflush(stdout)
+        FileHandle.standardOutput.write(Data("[\(stamp)] \(message)\n".utf8))
     }
 
     private static func fail(_ message: String) {
