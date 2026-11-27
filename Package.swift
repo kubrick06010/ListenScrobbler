@@ -24,7 +24,7 @@ let package = Package(
     name: "ListenScrobbler",
     platforms: [.macOS(.v13)],
     products: [
-        .executable(name: "listenscrobbler", targets: ["listenscrobbler"]),
+        .executable(name: "listenscrobbler", targets: ["ListenScrobblerCLI"]),
     ],
     targets: [
         // Named like the Xcode app module so existing `@testable import
@@ -35,8 +35,11 @@ let package = Package(
             sources: portableSources,
             swiftSettings: [.define("LISTENSCROBBLER_PORTABLE")]
         ),
+        // The target name must differ from `ListenScrobbler` by more than case:
+        // on case-insensitive file systems (NTFS, default APFS) both modules
+        // would share one `.build/<config>/<name>.build` directory.
         .executableTarget(
-            name: "listenscrobbler",
+            name: "ListenScrobblerCLI",
             dependencies: ["ListenScrobbler"],
             path: "Platforms/CLI"
         ),
