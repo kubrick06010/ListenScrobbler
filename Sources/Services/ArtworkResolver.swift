@@ -1,4 +1,7 @@
 import Foundation
+#if canImport(FoundationNetworking)
+import FoundationNetworking
+#endif
 
 /// A provider reference is accepted only when MusicBrainz has already linked
 /// the resolved entity to the external service. The resolver never searches an

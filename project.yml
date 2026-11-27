@@ -42,6 +42,9 @@ targets:
         excludes:
           - iOS
           - iOSWidgets
+          # SwiftPM-only desktop port (see Package.swift); it provides a
+          # portable AppLocalization that would clash with Sources/Core.
+          - Desktop
       - path: Resources
         buildPhase: resources
         excludes:

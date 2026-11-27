@@ -1,4 +1,7 @@
 import Foundation
+#if canImport(FoundationNetworking)
+import FoundationNetworking
+#endif
 
 protocol ListenBrainzTokenStoring {
     func readToken() throws -> String?

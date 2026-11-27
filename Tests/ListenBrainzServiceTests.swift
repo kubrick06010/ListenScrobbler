@@ -1,4 +1,7 @@
 import XCTest
+#if canImport(FoundationNetworking)
+import FoundationNetworking
+#endif
 @testable import ListenScrobbler
 
 final class ListenBrainzServiceTests: XCTestCase {
@@ -859,6 +862,14 @@ final class ListenBrainzServiceTests: XCTestCase {
     }
 
     private func fixtureData(named name: String) throws -> Data {
+#if SWIFT_PACKAGE
+        // SwiftPM copies `Tests/Fixtures` verbatim into `Bundle.module`.
+        let url = try XCTUnwrap(
+            Bundle.module.url(forResource: name, withExtension: "json", subdirectory: "Fixtures/ListenBrainz"),
+            "Missing fixture \(name).json"
+        )
+        return try Data(contentsOf: url)
+#else
         let bundle = Bundle(for: Self.self)
         let directURL = bundle.url(forResource: name, withExtension: "json", subdirectory: "ListenBrainz")
             ?? bundle.url(forResource: name, withExtension: "json")
@@ -869,6 +880,7 @@ final class ListenBrainzServiceTests: XCTestCase {
             return Data()
         }
         return try Data(contentsOf: url)
+#endif
     }
 }
 

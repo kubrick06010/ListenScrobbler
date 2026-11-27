@@ -2,6 +2,8 @@ import XCTest
 @testable import ListenScrobbler
 
 final class PlayerNormalizationTests: XCTestCase {
+    // DistributedPlayerMonitor relies on macOS distributed notifications.
+#if os(macOS)
     func testMonitorDetectsAlreadyPlayingTrackAtStartup() {
         let provider = StaticMetadataProvider(
             metadata: PlayerMetadata(
@@ -51,6 +53,7 @@ final class PlayerNormalizationTests: XCTestCase {
 
         XCTAssertEqual(provider.fetchCount, 0)
     }
+#endif
 
     func testPausedPayloadMapsToPausedEvent() {
         let payload: [AnyHashable: Any] = ["Player State": "Paused"]

@@ -1,4 +1,7 @@
 import XCTest
+#if canImport(FoundationNetworking)
+import FoundationNetworking
+#endif
 @testable import ListenScrobbler
 
 final class ArtworkResolutionTests: XCTestCase {
@@ -13,12 +16,20 @@ final class ArtworkResolutionTests: XCTestCase {
     }
 
     func testResolutionFixturesFollowTheSharedFallbackPolicy() throws {
+#if SWIFT_PACKAGE
+        let url = Bundle.module.url(
+            forResource: "artwork-resolution-fixtures",
+            withExtension: "json",
+            subdirectory: "Fixtures/Artwork"
+        )
+#else
         let bundle = Bundle(for: Self.self)
         let url = bundle.url(
             forResource: "artwork-resolution-fixtures",
             withExtension: "json",
             subdirectory: "Artwork"
         ) ?? bundle.url(forResource: "artwork-resolution-fixtures", withExtension: "json")
+#endif
         let fixtureURL = try XCTUnwrap(url)
         let fixtures = try JSONDecoder().decode([ArtworkResolutionFixture].self, from: Data(contentsOf: fixtureURL))
 
@@ -211,6 +222,8 @@ final class ArtworkResolutionTests: XCTestCase {
         XCTAssertEqual(track.artworkResolution?.provider, .player)
     }
 
+    // The Compatibility adapter (CompatibilityAPI.swift) is Apple-only.
+#if !LISTENSCROBBLER_PORTABLE
     func testArtworkAdaptersKeepEntityLevelsAcrossHistoryDetailsSimilarAndProfileModels() {
         let history = CompatibilityRecentScrobble(
             id: "listen-1",
@@ -254,6 +267,7 @@ final class ArtworkResolutionTests: XCTestCase {
         XCTAssertNil(similarArtist.artworkResolution?.automaticArtworkResolution)
         XCTAssertEqual(topArtist.artworkResolution?.provider, .compatibilityAPI)
     }
+#endif
 
     func testAnonymousResolverUsesCorrelatedDeezerArtistWithoutCredentials() async throws {
         ArtworkResolverURLProtocol.handler = { request in
