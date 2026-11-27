@@ -2,8 +2,9 @@
 
 Branch: `experimental/windows-port` (branched from the shared portable-core
 commit, independent of `experimental/linux-port`). Status: **feasible for a
-headless scrobbler; code written and unit-tested off Windows. It has not run on
-Windows yet.** `.github/workflows/windows-port.yml` is the first check on real Windows.
+headless scrobbler. It builds and its tests pass on Windows (GitHub Actions),
+and the SMTC helper runs there. It has not yet been tried with real playback
+on a desktop PC.**
 
 ## Verdict
 
@@ -11,7 +12,7 @@ Swift has official Windows toolchains, and swift-corelibs-foundation on Windows
 provides `URLSession` (libcurl), `Process`, `FileManager`, `UserDefaults` and
 Dispatch. So the same portable subset that builds on GNU/Linux
 (ListenBrainz/MusicBrainz clients, artwork resolution, offline queue, timing
-rules) is expected to build unchanged. The macOS UI (SwiftUI/AppKit/WebKit/
+rules) builds unchanged; this was confirmed on `windows-latest`. The macOS UI (SwiftUI/AppKit/WebKit/
 Charts, ~10.8 k lines) and `ScrobbleService` (Combine) do not port, for the
 same reasons as on Linux. See `docs/LINUX_PORT.md` on the Linux branch for the
 layer-by-layer table. The shared commit is identical on both branches.
@@ -38,17 +39,29 @@ layer-by-layer table. The shared commit is identical on both branches.
 - `.github/workflows/windows-port.yml`: Swift 6.1 on `windows-latest`. It
   builds, runs the test suite, runs the CLI, and smoke-tests the SMTC helper.
 
-## Verification so far (2026-11-27, from macOS)
+## Verification (2026-11-27)
 
-- Whole package incl. the Windows adapter, in a GNU/Linux container: build OK,
-  **88 tests passed, 0 failed**. The adapter is written as plain Swift, so it
-  compiles and is tested everywhere; only its selection is `#if os(Windows)`.
-- PowerShell helper: **not executed or parsed yet**. A local check was not
-  possible from this Mac. The first run of the Windows workflow (the "SMTC helper
-  smoke test" step) is its first real test.
-- **Not verified:** compiling with the Windows Swift toolchain, WinRT/SMTC at
-  runtime, `UserDefaults` persistence location, POSIX-permission calls in
-  `ListenBrainzTokenStore` on NTFS, a real ListenBrainz submission.
+- **Windows, GitHub Actions `windows-latest`, Swift 6.1**
+  ([run 46001165042](https://github.com/kubrick06010/ListenScrobbler/actions/runs/46001165042)):
+  - `swift build -c release` OK.
+  - `swift test`: **88 tests passed, 0 failed**, all in one process. The
+    URLProtocol hang seen on Linux does not occur here.
+  - `listenscrobbler doctor` selects the SMTC adapter and finds
+    `C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe`.
+  - `listenscrobbler watch` for 20 s printed a single `Stopped` snapshot, the
+    expected result on a runner with no media session. The script stops on its
+    first error (`$ErrorActionPreference = 'Stop'`), so this output means WinRT
+    type projection and `GlobalSystemMediaTransportControlsSessionManager.RequestAsync()`
+    both succeeded.
+- **GNU/Linux container:** the same package incl. the Windows adapter builds,
+  and 88 tests pass. The adapter is written as plain Swift, so it compiles and is
+  tested everywhere; only its selection is `#if os(Windows)`.
+- First CI run failed at link time: the targets `ListenScrobbler` and
+  `listenscrobbler` differ only by case and shared a build directory on NTFS.
+  Fixed by renaming the executable target to `ListenScrobblerCLI`.
+- **Not verified yet:** real playback (Spotify, Media Player, a browser) on an
+  interactive desktop, a real ListenBrainz `login`/submission (which exercises
+  the NTFS permission risk below), and the `UserDefaults` persistence location.
 
 ## Risks to check first on Windows
 

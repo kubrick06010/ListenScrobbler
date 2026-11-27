@@ -17,6 +17,8 @@ enum WindowsSMTCSource {
     /// changes. Tick values are 100 ns, so `/ 10` converts to microseconds.
     static let script = #"""
     $ErrorActionPreference = 'Stop'
+    # Without this, Add-Type progress records leak to stderr as `#< CLIXML`.
+    $ProgressPreference = 'SilentlyContinue'
     [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
     Add-Type -AssemblyName System.Runtime.WindowsRuntime
     $asTask = [System.WindowsRuntimeSystemExtensions].GetMethods() | Where-Object {
