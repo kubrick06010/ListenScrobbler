@@ -5,7 +5,7 @@
 #   copying fails across Docker Desktop bind mounts.
 # - Each test runs in its own process with a timeout. On swift-corelibs-
 #   foundation, many URLProtocol-stubbed URLSessions in one process can hang
-#   (see docs/DESKTOP_PORTS.md); every test passes in isolation.
+#   (known corelibs issue); every test passes in isolation.
 set -euo pipefail
 IMAGE="${SWIFT_IMAGE:-swift:6.1-jammy}"
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"

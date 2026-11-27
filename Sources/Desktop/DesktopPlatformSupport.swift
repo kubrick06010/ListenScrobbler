@@ -18,13 +18,21 @@ enum DesktopPlatformSupport {
     /// The default media-session source for this platform, or nil when the
     /// platform has no adapter yet.
     static func defaultPlayerSource() -> PlayerLineSource? {
-        nil
+#if os(Linux)
+        return LinuxMPRISSource.make()
+#else
+        return nil
+#endif
     }
 
     /// Human-readable checks for `listenscrobbler doctor`.
     static func diagnostics() -> [String] {
         guard let source = defaultPlayerSource() else {
+#if os(Linux)
+            return ["playerctl NOT FOUND on PATH — install it (apt/dnf/pacman install playerctl)"]
+#else
             return ["no media-session adapter for \(platformName) yet"]
+#endif
         }
         let exists = FileManager.default.isExecutableFile(atPath: source.executableURL.path)
         return ["\(source.name): \(source.executableURL.path) \(exists ? "found" : "NOT FOUND")"]

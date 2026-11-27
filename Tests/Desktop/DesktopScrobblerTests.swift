@@ -135,3 +135,15 @@ final class DesktopScrobbleSessionTests: XCTestCase {
         XCTAssertEqual(scrobbles(session.tick(at: t0.addingTimeInterval(1000))), 0)
     }
 }
+
+final class LinuxMPRISSourceTests: XCTestCase {
+    func testDisplayNamesStripMPRISInstanceSuffix() {
+        XCTAssertEqual(LinuxMPRISSource.displayName(forPlayer: "spotify"), "Spotify")
+        XCTAssertEqual(LinuxMPRISSource.displayName(forPlayer: "firefox.instance_2_45"), "Firefox")
+        XCTAssertEqual(LinuxMPRISSource.displayName(forPlayer: "somethingnew"), "Somethingnew")
+    }
+
+    func testFormatEmitsSharedSnapshotFields() {
+        XCTAssertEqual(LinuxMPRISSource.format.split(separator: "\t").count, 7)
+    }
+}

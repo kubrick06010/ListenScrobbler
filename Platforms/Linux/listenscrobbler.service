@@ -1,0 +1,23 @@
+# systemd user unit for the experimental GNU/Linux port.
+#
+#   install -Dm755 listenscrobbler ~/.local/bin/listenscrobbler
+#   install -Dm644 listenscrobbler.service ~/.config/systemd/user/listenscrobbler.service
+#   ~/.local/bin/listenscrobbler login <token>
+#   systemctl --user enable --now listenscrobbler
+#   journalctl --user -u listenscrobbler -f
+#
+# MPRIS lives on the D-Bus *session* bus, so this must be a user unit bound to
+# the graphical session, not a system service.
+[Unit]
+Description=ListenScrobbler — headless ListenBrainz scrobbler
+Documentation=https://github.com/kubrick06010/ListenScrobbler
+After=graphical-session.target
+PartOf=graphical-session.target
+
+[Service]
+ExecStart=%h/.local/bin/listenscrobbler run
+Restart=on-failure
+RestartSec=10
+
+[Install]
+WantedBy=graphical-session.target
