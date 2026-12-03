@@ -59,6 +59,12 @@ struct ProxySettings: Codable, Equatable {
     }
 }
 
+extension Notification.Name {
+    /// Posted after the user saves proxy settings. Network clients read the
+    /// session lazily, so observers only need to retry pending work.
+    static let proxySettingsDidChange = Notification.Name("ListenScrobbler.proxySettingsDidChange")
+}
+
 protocol ProxySettingsStoring {
     func load() -> ProxySettings
     func save(_ settings: ProxySettings)
@@ -102,6 +108,7 @@ final class ProxySettingsController: ObservableObject {
 
     func save() {
         store.save(settings)
+        NotificationCenter.default.post(name: .proxySettingsDidChange, object: nil)
     }
 
     var statusDescription: String {

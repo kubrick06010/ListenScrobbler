@@ -421,18 +421,34 @@ final class ListenBrainzService {
     // This client speaks ListenBrainz directly. It should stay free of UI state:
     // ScrobbleService composes these calls into app workflows and fallbacks.
     private let settingsStore: ListenBrainzSettingsStore
-    private let urlSession: URLSession
+    private let sessionProvider: @Sendable () -> URLSession
     private let sleep: @Sendable (UInt64) async -> Void
 
-    init(
+    // Resolved per request so a proxy change in Settings applies to the next
+    // call instead of only after the app restarts.
+    private var urlSession: URLSession {
+        sessionProvider()
+    }
+
+    convenience init(
         settingsStore: ListenBrainzSettingsStore = ListenBrainzSettingsStore(),
         urlSession: URLSession = .shared,
         sleep: @escaping @Sendable (UInt64) async -> Void = { nanos in
             try? await Task.sleep(nanoseconds: nanos)
         }
     ) {
+        self.init(settingsStore: settingsStore, sessionProvider: { urlSession }, sleep: sleep)
+    }
+
+    init(
+        settingsStore: ListenBrainzSettingsStore = ListenBrainzSettingsStore(),
+        sessionProvider: @escaping @Sendable () -> URLSession,
+        sleep: @escaping @Sendable (UInt64) async -> Void = { nanos in
+            try? await Task.sleep(nanoseconds: nanos)
+        }
+    ) {
         self.settingsStore = settingsStore
-        self.urlSession = urlSession
+        self.sessionProvider = sessionProvider
         self.sleep = sleep
     }
 

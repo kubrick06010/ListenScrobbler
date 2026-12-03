@@ -1964,6 +1964,50 @@ extension URLSession {
     }
 }
 
+/// Hands out one URLSession per proxy configuration.
+///
+/// `URLSession.compatibilitySession(proxySettings:)` builds a new session for
+/// every call in the manual and no-proxy modes. Calling it per request created
+/// (and never invalidated) a fresh ephemeral session each time. This cache
+/// rebuilds the session only when the stored proxy settings change, and lets
+/// the previous session finish its in-flight tasks before invalidating it.
+final class ProxyAwareURLSessionCache: @unchecked Sendable {
+    static let shared = ProxyAwareURLSessionCache()
+
+    private let lock = NSLock()
+    private let loadSettings: () -> ProxySettings
+    private let makeSession: (ProxySettings) -> URLSession
+    private var cachedSettings: ProxySettings?
+    private var cachedSession: URLSession?
+
+    init(
+        loadSettings: @escaping () -> ProxySettings = { ProxySettingsStore().load() },
+        makeSession: @escaping (ProxySettings) -> URLSession = { URLSession.compatibilitySession(proxySettings: $0) }
+    ) {
+        self.loadSettings = loadSettings
+        self.makeSession = makeSession
+    }
+
+    func currentSession() -> URLSession {
+        let settings = loadSettings()
+        lock.lock()
+        defer { lock.unlock() }
+        if let cachedSession, cachedSettings == settings {
+            return cachedSession
+        }
+        let previous = cachedSession
+        let session = makeSession(settings)
+        cachedSettings = settings
+        cachedSession = session
+        // `.shared` is returned for system and incomplete manual settings and
+        // must never be invalidated.
+        if let previous, previous !== URLSession.shared, previous !== session {
+            previous.finishTasksAndInvalidate()
+        }
+        return session
+    }
+}
+
 final class CompatibilityAPIStub: CompatibilityAPI {
     let isConfigured = false
     private(set) var isAuthenticated = false

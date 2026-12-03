@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+### Fixed
+
+- Queued listens are retried as soon as the network comes back, the Mac wakes
+  from sleep, or proxy settings change, instead of waiting out a retry backoff
+  of up to two hours.
+- Proxy changes now apply to ListenBrainz, MusicBrainz, and artwork requests
+  without restarting the app.
+- A track that finished playing while the queue was being submitted is no
+  longer dropped from the queue.
+
 ## 1.1.6 - 2026-09-16
 
 ### Fixed
