@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 1.1.7 - 2026-12-04
+
 ### Fixed
 
 - Queued listens are retried as soon as the network comes back, the Mac wakes
@@ -11,6 +13,12 @@
   without restarting the app.
 - A track that finished playing while the queue was being submitted is no
   longer dropped from the queue.
+
+### Changed
+
+- Added a GitHub Actions workflow that runs the macOS test suite on every pull
+  request and push to `main`.
+- Advanced macOS to version `1.1.7` build `13`.
 
 ## 1.1.6 - 2026-09-16
 
