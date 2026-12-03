@@ -218,6 +218,10 @@ final class ScrobbleService: ObservableObject {
     private var thresholdTask: Task<Void, Never>?
     private var nowPlayingTask: Task<Void, Never>?
     private var retryTask: Task<Void, Never>?
+    private var connectivityRetryTask: Task<Void, Never>?
+    private var proxyRetryTask: Task<Void, Never>?
+    private var proxySettingsObserver: NSObjectProtocol?
+    private var isSubmittingQueue = false
     private var progressTask: Task<Void, Never>?
     private var exploreTask: Task<Void, Never>?
     private var profileTask: Task<Void, Never>?
@@ -235,6 +239,9 @@ final class ScrobbleService: ObservableObject {
     private let detailedSeparationDepth = 24
     private let retryJitter: () -> Double
     private let sleepFunction: @Sendable (UInt64) async -> Void
+    private let reachabilityMonitor: NetworkReachabilityMonitoring
+    private let notificationCenter: NotificationCenter
+    private let proxyRetryDebounceNanoseconds: UInt64
 
     var accountFooterText: String {
         if listenBrainzEnabled, let username = listenBrainzUsername?.nilIfBlank {
@@ -283,10 +290,10 @@ final class ScrobbleService: ObservableObject {
     init(
         api: CompatibilityAPI? = nil,
         listenBrainz: ListenBrainzService = ListenBrainzService(
-            urlSession: URLSession.compatibilitySession(proxySettings: ProxySettingsStore().load())
+            sessionProvider: { ProxyAwareURLSessionCache.shared.currentSession() }
         ),
         musicBrainz: MusicBrainzService = MusicBrainzService(
-            urlSession: URLSession.compatibilitySession(proxySettings: ProxySettingsStore().load())
+            sessionProvider: { ProxyAwareURLSessionCache.shared.currentSession() }
         ),
         monitor: PlayerMonitor = makeDefaultPlayerMonitor(),
         sessionStore: CompatibilityAccountsStoring = CompatibilitySessionStore(),
@@ -294,7 +301,12 @@ final class ScrobbleService: ObservableObject {
         retryJitter: @escaping () -> Double = { Double.random(in: 0.85...1.15) },
         sleepFunction: @escaping @Sendable (UInt64) async -> Void = { nanos in
             try? await Task.sleep(nanoseconds: nanos)
-        }
+        },
+        reachabilityMonitor: NetworkReachabilityMonitoring = NetworkReachabilityMonitor(),
+        notificationCenter: NotificationCenter = .default,
+        // Settings saves on every keystroke in the proxy fields, so wait for
+        // typing to settle before retrying against the new proxy.
+        proxyRetryDebounceNanoseconds: UInt64 = 1_500_000_000
     ) {
         if let api {
             self.api = api
@@ -302,7 +314,7 @@ final class ScrobbleService: ObservableObject {
             self.api = CompatibilityAPIClient(
                 config: config,
                 sessionProvider: {
-                    URLSession.compatibilitySession(proxySettings: ProxySettingsStore().load())
+                    ProxyAwareURLSessionCache.shared.currentSession()
                 }
             )
         } else {
@@ -316,6 +328,9 @@ final class ScrobbleService: ObservableObject {
         self.queueStore = queueStore
         self.retryJitter = retryJitter
         self.sleepFunction = sleepFunction
+        self.reachabilityMonitor = reachabilityMonitor
+        self.notificationCenter = notificationCenter
+        self.proxyRetryDebounceNanoseconds = proxyRetryDebounceNanoseconds
         self.queuedSubmissionJobs = queueStore.loadJobs()
         self.queuedScrobbles = uniqueQueuedTracks(from: self.queuedSubmissionJobs)
         self.apiConfigured = self.api.isConfigured
@@ -341,6 +356,22 @@ final class ScrobbleService: ObservableObject {
         }
         self.monitor.start()
 
+        self.reachabilityMonitor.onConnectivityRestored = { [weak self] in
+            Task { @MainActor in
+                self?.handleConnectivityRestored()
+            }
+        }
+        self.reachabilityMonitor.start()
+        self.proxySettingsObserver = notificationCenter.addObserver(
+            forName: .proxySettingsDidChange,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor in
+                self?.handleProxySettingsChanged()
+            }
+        }
+
         if self.isAuthenticated {
             Task {
                 await validateSessionOnStartup()
@@ -361,6 +392,12 @@ final class ScrobbleService: ObservableObject {
         thresholdTask?.cancel()
         nowPlayingTask?.cancel()
         retryTask?.cancel()
+        connectivityRetryTask?.cancel()
+        proxyRetryTask?.cancel()
+        reachabilityMonitor.stop()
+        if let proxySettingsObserver {
+            notificationCenter.removeObserver(proxySettingsObserver)
+        }
         progressTask?.cancel()
         exploreTask?.cancel()
         profileTask?.cancel()
@@ -2063,11 +2100,18 @@ final class ScrobbleService: ObservableObject {
             cancelRetrySchedule()
             return
         }
+        // Connectivity, proxy and manual retries can all fire while a pass is
+        // already running. Overlapping passes would submit the same jobs twice;
+        // the running pass reschedules itself if anything is left.
+        guard !isSubmittingQueue else { return }
+        isSubmittingQueue = true
+        defer { isSubmittingQueue = false }
         cancelRetrySchedule()
         queueSubmitAttempts += 1
         lastAPIError = nil
         listenBrainzLastError = nil
         var pending = queuedSubmissionJobs
+        let submittedJobIDs = Set(pending.map(\.id))
         var retryableFailures: [ScrobbleSubmissionJob] = []
         var shouldRetry = false
         var shouldStop = false
@@ -2121,12 +2165,16 @@ final class ScrobbleService: ObservableObject {
         }
 
         pending.append(contentsOf: retryableFailures)
+        // Tracks that finished playing while this pass awaited the network were
+        // appended to the live queue; keep them instead of overwriting them.
+        let queuedDuringSubmission = queuedSubmissionJobs.filter { !submittedJobIDs.contains($0.id) }
+        pending.append(contentsOf: queuedDuringSubmission)
         queuedSubmissionJobs = pending
         queuedScrobbles = uniqueQueuedTracks(from: pending)
         if queuedSubmissionJobs.isEmpty {
             lastSubmittedAt = .now
             resetRetryBackoff()
-        } else if shouldRetry {
+        } else if shouldRetry || !queuedDuringSubmission.isEmpty {
             scheduleRetryIfNeeded()
         }
         persistQueue()
@@ -2141,6 +2189,32 @@ final class ScrobbleService: ObservableObject {
         guard scrobblingEnabled, hasSubmissionBackend else { return }
         resetRetryBackoff()
         await submitQueued()
+    }
+
+    /// The network path came back or the Mac woke up: retry now rather than
+    /// waiting out a backoff that may have grown to two hours while offline.
+    private func handleConnectivityRestored() {
+        guard !queuedSubmissionJobs.isEmpty else { return }
+        guard connectivityRetryTask == nil else { return }
+        connectivityRetryTask = Task { [weak self] in
+            await self?.retryQueueNow()
+            self?.connectivityRetryTask = nil
+        }
+    }
+
+    /// The user edited the proxy. Clients read the session per request, so a
+    /// fresh attempt goes through the new proxy.
+    private func handleProxySettingsChanged() {
+        guard !queuedSubmissionJobs.isEmpty else { return }
+        proxyRetryTask?.cancel()
+        let delay = proxyRetryDebounceNanoseconds
+        proxyRetryTask = Task { [weak self] in
+            if delay > 0 {
+                try? await Task.sleep(nanoseconds: delay)
+            }
+            guard !Task.isCancelled else { return }
+            await self?.retryQueueNow()
+        }
     }
 
     func clearQueue() {

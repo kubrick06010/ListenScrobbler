@@ -189,6 +189,223 @@ final class ScrobbleServiceTests: XCTestCase {
     }
 
     @MainActor
+    func testConnectivityRestoredSubmitsQueueWithoutWaitingForBackoff() async {
+        let api = MockAPI(scrobbleFailuresRemaining: 1)
+        let reachability = TestReachabilityMonitor()
+        let sleepLatch = SleepLatch()
+        let service = ScrobbleService(
+            api: api,
+            listenBrainz: isolatedListenBrainzService(),
+            monitor: TestMonitor(),
+            sessionStore: InMemorySessionStore(),
+            queueStore: InMemoryQueueStore(initialTracks: [makeTrack(duration: 180)]),
+            retryJitter: { 1.0 },
+            sleepFunction: { _ in await sleepLatch.wait() },
+            reachabilityMonitor: reachability
+        )
+
+        // Offline: the first attempt fails and backoff keeps growing.
+        await service.submitQueued()
+        XCTAssertEqual(service.queuedScrobbles.count, 1)
+        XCTAssertGreaterThan(service.retryDelaySeconds, 2)
+        XCTAssertTrue(reachability.isStarted)
+
+        // The latch is never released, so only the connectivity signal can
+        // trigger the next attempt.
+        reachability.simulateConnectivityRestored()
+        await waitUntil { api.scrobbledTracks.count == 1 }
+
+        XCTAssertEqual(api.scrobbleAttempts, 2)
+        XCTAssertTrue(service.queuedScrobbles.isEmpty)
+        XCTAssertEqual(service.retryDelaySeconds, 2)
+        XCTAssertFalse(service.isRetryScheduled)
+    }
+
+    @MainActor
+    func testConnectivityRestoredWithEmptyQueueDoesNothing() async {
+        let api = MockAPI()
+        let reachability = TestReachabilityMonitor()
+        let service = ScrobbleService(
+            api: api,
+            listenBrainz: isolatedListenBrainzService(),
+            monitor: TestMonitor(),
+            sessionStore: InMemorySessionStore(),
+            queueStore: InMemoryQueueStore(),
+            reachabilityMonitor: reachability
+        )
+
+        reachability.simulateConnectivityRestored()
+        try? await Task.sleep(nanoseconds: 20_000_000)
+
+        XCTAssertEqual(api.scrobbleAttempts, 0)
+        XCTAssertNil(service.lastSubmittedAt)
+    }
+
+    @MainActor
+    func testRepeatedConnectivitySignalsSubmitOnce() async {
+        let api = MockAPI()
+        let reachability = TestReachabilityMonitor()
+        let sleepLatch = SleepLatch()
+        let service = ScrobbleService(
+            api: api,
+            listenBrainz: isolatedListenBrainzService(),
+            monitor: TestMonitor(),
+            sessionStore: InMemorySessionStore(),
+            queueStore: InMemoryQueueStore(initialTracks: [makeTrack(duration: 180)]),
+            retryJitter: { 1.0 },
+            sleepFunction: { _ in await sleepLatch.wait() },
+            reachabilityMonitor: reachability
+        )
+
+        // A flapping Wi-Fi link reports several restorations in a row.
+        reachability.simulateConnectivityRestored()
+        reachability.simulateConnectivityRestored()
+        reachability.simulateConnectivityRestored()
+        await waitUntil { service.queuedScrobbles.isEmpty }
+        try? await Task.sleep(nanoseconds: 20_000_000)
+
+        XCTAssertEqual(api.scrobbleAttempts, 1)
+        XCTAssertEqual(api.scrobbledTracks.count, 1)
+    }
+
+    @MainActor
+    func testProxySettingsChangeSubmitsQueue() async {
+        let api = MockAPI()
+        let notificationCenter = NotificationCenter()
+        let sleepLatch = SleepLatch()
+        let service = ScrobbleService(
+            api: api,
+            listenBrainz: isolatedListenBrainzService(),
+            monitor: TestMonitor(),
+            sessionStore: InMemorySessionStore(),
+            queueStore: InMemoryQueueStore(initialTracks: [makeTrack(duration: 180)]),
+            retryJitter: { 1.0 },
+            sleepFunction: { _ in await sleepLatch.wait() },
+            reachabilityMonitor: TestReachabilityMonitor(),
+            notificationCenter: notificationCenter,
+            proxyRetryDebounceNanoseconds: 0
+        )
+
+        notificationCenter.post(name: .proxySettingsDidChange, object: nil)
+        await waitUntil { service.queuedScrobbles.isEmpty }
+
+        XCTAssertEqual(api.scrobbledTracks.count, 1)
+    }
+
+    @MainActor
+    func testOverlappingSubmitPassDoesNotResubmitJobs() async {
+        let api = MockAPI()
+        let gate = SleepLatch()
+        api.scrobbleGate = gate
+        let sleepLatch = SleepLatch()
+        let service = ScrobbleService(
+            api: api,
+            listenBrainz: isolatedListenBrainzService(),
+            monitor: TestMonitor(),
+            sessionStore: InMemorySessionStore(),
+            queueStore: InMemoryQueueStore(initialTracks: [makeTrack(duration: 180)]),
+            retryJitter: { 1.0 },
+            sleepFunction: { _ in await sleepLatch.wait() },
+            reachabilityMonitor: TestReachabilityMonitor()
+        )
+
+        let firstPass = Task { await service.submitQueued() }
+        await waitUntil { api.scrobbleAttempts == 1 }
+
+        await service.retryQueueNow()
+        XCTAssertEqual(api.scrobbleAttempts, 1)
+
+        await gate.release(1)
+        await firstPass.value
+
+        XCTAssertEqual(api.scrobbleAttempts, 1)
+        XCTAssertEqual(api.scrobbledTracks.count, 1)
+        XCTAssertTrue(service.queuedScrobbles.isEmpty)
+    }
+
+    @MainActor
+    func testTrackQueuedDuringSubmissionIsKept() async {
+        let api = MockAPI()
+        let gate = SleepLatch()
+        api.scrobbleGate = gate
+        let monitor = TestMonitor()
+        let sleepLatch = SleepLatch()
+        let queueStore = InMemoryQueueStore(initialTracks: [makeTrack(title: "First", duration: 180)])
+        let service = ScrobbleService(
+            api: api,
+            listenBrainz: isolatedListenBrainzService(),
+            monitor: monitor,
+            sessionStore: InMemorySessionStore(),
+            queueStore: queueStore,
+            retryJitter: { 1.0 },
+            sleepFunction: { _ in await sleepLatch.wait() },
+            reachabilityMonitor: TestReachabilityMonitor()
+        )
+
+        let submission = Task { await service.submitQueued() }
+        await waitUntil { api.scrobbleAttempts == 1 }
+
+        // A second track finishes while the first submission is in flight.
+        monitor.emit(.trackStarted(makeTrack(title: "Second", duration: 180)))
+        await Task.yield()
+        service.queueCurrentTrack()
+        XCTAssertEqual(service.queuedScrobbles.count, 2)
+
+        await gate.release(1)
+        await submission.value
+
+        XCTAssertEqual(api.scrobbledTracks.map(\.title), ["First"])
+        XCTAssertEqual(service.queuedScrobbles.map(\.title), ["Second"])
+        XCTAssertEqual(queueStore.loadJobs().map(\.track.title), ["Second"])
+        XCTAssertTrue(service.isRetryScheduled)
+    }
+
+    func testListenBrainzServiceResolvesSessionPerRequest() async throws {
+        let session = makeMockedSession { request in
+            let response = HTTPURLResponse(
+                url: request.url!,
+                statusCode: 200,
+                httpVersion: nil,
+                headerFields: ["Content-Type": "application/json"]
+            )!
+            return (response, Data(#"{"status":"ok"}"#.utf8))
+        }
+        let counter = ProviderCallCounter()
+        let listenBrainz = configuredListenBrainzService(sessionProvider: {
+            counter.increment()
+            return session
+        })
+
+        XCTAssertEqual(counter.value, 0)
+        try await listenBrainz.submitListen(makeTrack(duration: 180))
+        let afterFirst = counter.value
+        XCTAssertGreaterThan(afterFirst, 0)
+        try await listenBrainz.submitListen(makeTrack(title: "Other", duration: 180))
+        XCTAssertGreaterThan(counter.value, afterFirst)
+    }
+
+    func testProxyAwareSessionCacheReusesSessionUntilSettingsChange() {
+        var settings = ProxySettings(mode: .http, host: "proxy.test", port: 8080)
+        let cache = ProxyAwareURLSessionCache(loadSettings: { settings })
+
+        let first = cache.currentSession()
+        XCTAssertTrue(first === cache.currentSession())
+        XCTAssertFalse(first === URLSession.shared)
+
+        settings.port = 3128
+        let second = cache.currentSession()
+        XCTAssertFalse(first === second)
+        XCTAssertTrue(second === cache.currentSession())
+
+        settings = ProxySettings(mode: .system)
+        XCTAssertTrue(cache.currentSession() === URLSession.shared)
+        // Switching away from `.shared` must not invalidate it.
+        settings = ProxySettings(mode: .socks5, host: "proxy.test", port: 1080)
+        XCTAssertFalse(cache.currentSession() === URLSession.shared)
+        XCTAssertNotNil(URLSession.shared.dataTask(with: URL(string: "https://example.test")!))
+    }
+
+    @MainActor
     func testCurrentTrackDetailsExcludeCredentialedCompatibilityArtworkWhenSignedOut() async {
         let api = MockAPI()
         api.isAuthenticated = false
@@ -786,7 +1003,32 @@ final class ScrobbleServiceTests: XCTestCase {
         return ListenBrainzService(settingsStore: settingsStore)
     }
 
+    @MainActor
+    private func waitUntil(
+        timeoutNanoseconds: UInt64 = 2_000_000_000,
+        file: StaticString = #filePath,
+        line: UInt = #line,
+        _ condition: () -> Bool
+    ) async {
+        let step: UInt64 = 5_000_000
+        var waited: UInt64 = 0
+        while !condition() {
+            if waited >= timeoutNanoseconds {
+                XCTFail("Timed out waiting for condition", file: file, line: line)
+                return
+            }
+            try? await Task.sleep(nanoseconds: step)
+            waited += step
+        }
+    }
+
     private func configuredListenBrainzService(urlSession: URLSession) -> ListenBrainzService {
+        configuredListenBrainzService(sessionProvider: { urlSession })
+    }
+
+    private func configuredListenBrainzService(
+        sessionProvider: @escaping @Sendable () -> URLSession
+    ) -> ListenBrainzService {
         let defaults = UserDefaults(suiteName: "ListenScrobblerTests-ListenBrainz-\(UUID().uuidString)")!
         let tokenStore = InMemoryListenBrainzTokenStore()
         let settingsStore = ListenBrainzSettingsStore(defaults: defaults, tokenStore: tokenStore)
@@ -800,7 +1042,7 @@ final class ScrobbleServiceTests: XCTestCase {
             )
         )
         try? settingsStore.saveToken("test-token")
-        return ListenBrainzService(settingsStore: settingsStore, urlSession: urlSession)
+        return ListenBrainzService(settingsStore: settingsStore, sessionProvider: sessionProvider)
     }
 
     private func makeMockedSession(
@@ -910,6 +1152,8 @@ private final class MockAPI: CompatibilityAPI {
     var artistDetailRequests: [String] = []
     var scrobbleFailuresRemaining: Int
     var scrobbleAttempts = 0
+    /// When set, each scrobble suspends until the gate releases a permit.
+    var scrobbleGate: SleepLatch?
     var validateSessionCalls = 0
     var sessionValidationResult: Result<CompatibilitySessionValidation, Error> = .success(
         CompatibilitySessionValidation(
@@ -955,6 +1199,9 @@ private final class MockAPI: CompatibilityAPI {
         if scrobbleFailuresRemaining > 0 {
             scrobbleFailuresRemaining -= 1
             throw URLError(.notConnectedToInternet)
+        }
+        if let scrobbleGate {
+            await scrobbleGate.wait()
         }
         scrobbledTracks.append(track)
     }
@@ -1108,6 +1355,40 @@ private final class TestMonitor: PlayerMonitor {
 
     func emit(_ event: PlayerEvent) {
         onEvent?(event)
+    }
+}
+
+private final class TestReachabilityMonitor: NetworkReachabilityMonitoring {
+    var onConnectivityRestored: (() -> Void)?
+    private(set) var isStarted = false
+
+    func start() {
+        isStarted = true
+    }
+
+    func stop() {
+        isStarted = false
+    }
+
+    func simulateConnectivityRestored() {
+        onConnectivityRestored?()
+    }
+}
+
+private final class ProviderCallCounter: @unchecked Sendable {
+    private let lock = NSLock()
+    private var count = 0
+
+    var value: Int {
+        lock.lock()
+        defer { lock.unlock() }
+        return count
+    }
+
+    func increment() {
+        lock.lock()
+        count += 1
+        lock.unlock()
     }
 }
 

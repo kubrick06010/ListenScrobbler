@@ -292,11 +292,17 @@ final class MusicBrainzService {
     // of SwiftUI; views receive only a typed ArtworkResolution.
     private let baseURL: URL
     private let coverArtBaseURL: URL
-    private let urlSession: URLSession
+    private let sessionProvider: @Sendable () -> URLSession
     private let preferredAppLanguageCodes: () -> [String]
     private let artworkResolver: AnonymousArtworkResolver?
 
-    init(
+    // Resolved per request so a proxy change in Settings applies to the next
+    // call instead of only after the app restarts.
+    private var urlSession: URLSession {
+        sessionProvider()
+    }
+
+    convenience init(
         baseURL: URL = URL(string: "https://musicbrainz.org/ws/2")!,
         coverArtBaseURL: URL = URL(string: "https://coverartarchive.org/release")!,
         urlSession: URLSession = .shared,
@@ -306,11 +312,31 @@ final class MusicBrainzService {
             AppLocalization.effectiveLanguageIdentifiers
         }
     ) {
+        self.init(
+            baseURL: baseURL,
+            coverArtBaseURL: coverArtBaseURL,
+            sessionProvider: { urlSession },
+            anonymousArtworkEnabled: anonymousArtworkEnabled,
+            artworkResolver: artworkResolver,
+            preferredAppLanguageCodes: preferredAppLanguageCodes
+        )
+    }
+
+    init(
+        baseURL: URL = URL(string: "https://musicbrainz.org/ws/2")!,
+        coverArtBaseURL: URL = URL(string: "https://coverartarchive.org/release")!,
+        sessionProvider: @escaping @Sendable () -> URLSession,
+        anonymousArtworkEnabled: Bool = true,
+        artworkResolver: AnonymousArtworkResolver? = nil,
+        preferredAppLanguageCodes: @escaping () -> [String] = {
+            AppLocalization.effectiveLanguageIdentifiers
+        }
+    ) {
         self.baseURL = baseURL
         self.coverArtBaseURL = coverArtBaseURL
-        self.urlSession = urlSession
+        self.sessionProvider = sessionProvider
         self.artworkResolver = anonymousArtworkEnabled
-            ? (artworkResolver ?? AnonymousArtworkResolver(urlSession: urlSession))
+            ? (artworkResolver ?? AnonymousArtworkResolver(sessionProvider: sessionProvider))
             : nil
         self.preferredAppLanguageCodes = preferredAppLanguageCodes
     }

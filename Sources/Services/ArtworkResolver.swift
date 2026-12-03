@@ -65,12 +65,18 @@ actor AnonymousArtworkResolver {
         let fromCache: Bool
     }
 
-    private let urlSession: URLSession
+    private let sessionProvider: @Sendable () -> URLSession
     private let deezerBaseURL: URL
     private let discogsBaseURL: URL
     private let now: () -> Date
     private var cache: [String: CacheEntry] = [:]
     private var inFlight: [String: Task<FetchOutcome, Never>] = [:]
+
+    // Resolved per fetch so a proxy change in Settings applies to the next
+    // request instead of only after the app restarts.
+    private var urlSession: URLSession {
+        sessionProvider()
+    }
 
     init(
         urlSession: URLSession = .shared,
@@ -78,7 +84,21 @@ actor AnonymousArtworkResolver {
         discogsBaseURL: URL = URL(string: "https://api.discogs.com")!,
         now: @escaping () -> Date = Date.init
     ) {
-        self.urlSession = urlSession
+        self.init(
+            sessionProvider: { urlSession },
+            deezerBaseURL: deezerBaseURL,
+            discogsBaseURL: discogsBaseURL,
+            now: now
+        )
+    }
+
+    init(
+        sessionProvider: @escaping @Sendable () -> URLSession,
+        deezerBaseURL: URL = URL(string: "https://api.deezer.com")!,
+        discogsBaseURL: URL = URL(string: "https://api.discogs.com")!,
+        now: @escaping () -> Date = Date.init
+    ) {
+        self.sessionProvider = sessionProvider
         self.deezerBaseURL = deezerBaseURL
         self.discogsBaseURL = discogsBaseURL
         self.now = now

@@ -15,6 +15,7 @@
 		054B46911D9A50F625EE8269 /* MobilePendingScrobbleStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = 718482FF1E3CEB57B8825CA6 /* MobilePendingScrobbleStore.swift */; };
 		08615DA4CE61A77D603931F4 /* MobileMusicDetailView.swift in Sources */ = {isa = PBXBuildFile; fileRef = BA3928D6CE9E23D4B9E0276B /* MobileMusicDetailView.swift */; };
 		0C2AEAA9FB5409F2CD1B1F99 /* VaultStores.swift in Sources */ = {isa = PBXBuildFile; fileRef = BD95A03E08E3C747E938BB90 /* VaultStores.swift */; };
+		0E3C5AA354E2D61C134751A1 /* NetworkReachabilityMonitor.swift in Sources */ = {isa = PBXBuildFile; fileRef = C589E528FC2E65D79C251ACA /* NetworkReachabilityMonitor.swift */; };
 		13BD9E04A68467058AE1912D /* MobileDiscoverView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4C0E819758E3F3C11F5B962A /* MobileDiscoverView.swift */; };
 		1781896C5C7511FFF67FF869 /* ListenBrainzSetupGuideTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 220C364DF93E2F3F8C6F298F /* ListenBrainzSetupGuideTests.swift */; };
 		17A16B6DE73ECBEB0D348080 /* LaunchAtLoginController.swift in Sources */ = {isa = PBXBuildFile; fileRef = E1D4488A8F8016AAC1758D35 /* LaunchAtLoginController.swift */; };
@@ -294,6 +295,7 @@
 		BD95A03E08E3C747E938BB90 /* VaultStores.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VaultStores.swift; sourceTree = "<group>"; };
 		C15987756CEF34B31D15C88E /* ArtworkResolutionTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ArtworkResolutionTests.swift; sourceTree = "<group>"; };
 		C37401A8DD5E1F66AEBB0861 /* MobileLibraryScanEngineTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MobileLibraryScanEngineTests.swift; sourceTree = "<group>"; };
+		C589E528FC2E65D79C251ACA /* NetworkReachabilityMonitor.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NetworkReachabilityMonitor.swift; sourceTree = "<group>"; };
 		C5DA35C05A986A9D098E697B /* ContentView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ContentView.swift; sourceTree = "<group>"; };
 		C800090577C437719D0F720A /* ObsessionsVaultView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ObsessionsVaultView.swift; sourceTree = "<group>"; };
 		C84E7DC5282C57ACC74B50D9 /* ScrobbleService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ScrobbleService.swift; sourceTree = "<group>"; };
@@ -398,6 +400,7 @@
 				55250C1AC0B9FE4ED36F07E1 /* ListenBrainzService.swift */,
 				B93D19E52C42E685D4707D53 /* MoodPaletteEngine.swift */,
 				4A7C93F12247BF446030C2D0 /* MusicBrainzService.swift */,
+				C589E528FC2E65D79C251ACA /* NetworkReachabilityMonitor.swift */,
 				D969FD3EC8D7CDDE69783B7F /* PlayerMonitor.swift */,
 				EBF2BCDB98C86F6A47D4FA9E /* PlayerNormalization.swift */,
 				3DADAD1A537EF5A34D848464 /* ProxySettings.swift */,
@@ -1036,6 +1039,7 @@
 				694AC0A88E8CC6BD3F1B3AEB /* MobileWidgetSnapshot.swift in Sources */,
 				79865BEA4C73A94F5DDC0AC5 /* MoodPaletteEngine.swift in Sources */,
 				66AEF602EA12408ACF304BFE /* MusicBrainzService.swift in Sources */,
+				0E3C5AA354E2D61C134751A1 /* NetworkReachabilityMonitor.swift in Sources */,
 				FC34D696ECA0440A40E91F39 /* NowPlayingView.swift in Sources */,
 				DD7861664E3D4D4FEA7E3B9B /* ObsessionComposerView.swift in Sources */,
 				CDFF14FA92021C10F68B7A24 /* ObsessionsVaultView.swift in Sources */,
