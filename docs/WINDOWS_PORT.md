@@ -23,7 +23,7 @@ layer-by-layer table. The shared commit is identical on both branches.
 | Calling WinRT from Swift | Windows PowerShell 5.1 helper (`powershell.exe -EncodedCommand`), built into Windows 10/11; emits the shared snapshot line format |
 | Supported players | Anything that publishes an SMTC session: Spotify, Media Player, Apple Music, iTunes, browsers, foobar2000, MusicBee, AIMP, TIDAL, VLC 4… |
 | Launch at login | Task Scheduler "At log on" task, or a shortcut in `shell:startup` (see below) |
-| Token storage | `%APPDATA%\ListenScrobbler\Secrets\listenbrainz-token` or `LISTENBRAINZ_TOKEN`. Should move to Windows Credential Manager (`CredWriteW`) |
+| Token storage | `%LOCALAPPDATA%\ListenScrobbler\Secrets\listenbrainz-token` or `LISTENBRAINZ_TOKEN`, in plain text. Only the access list that Windows puts on the user profile protects it (the user, SYSTEM and administrators). Should move to Windows Credential Manager (`CredWriteW`) |
 
 ## What was built (on top of the shared commit)
 
@@ -53,22 +53,30 @@ layer-by-layer table. The shared commit is identical on both branches.
     first error (`$ErrorActionPreference = 'Stop'`), so this output means WinRT
     type projection and `GlobalSystemMediaTransportControlsSessionManager.RequestAsync()`
     both succeeded.
-- **GNU/Linux container:** the same package incl. the Windows adapter builds,
-  and 88 tests pass. The adapter is written as plain Swift, so it compiles and is
-  tested everywhere; only its selection is `#if os(Windows)`.
+- **End to end on `windows-latest` (2026-12-24)**
+  ([run 51508023233](https://github.com/kubrick06010/ListenScrobbler/actions/runs/51508023233)):
+  `script/windows_e2e.ps1` plays through a simulated media session against a
+  local stand-in for ListenBrainz. Login through a pipe, a pause, a server that
+  is down, a change of account and a restart all behave: each listen arrives
+  once, for the account that heard it.
+- The adapter is written as plain Swift, so its tests also run on macOS; only its
+  selection is `#if os(Windows)`. An earlier version of this page reported 88
+  tests passing in a GNU/Linux container. `script/linux_test.sh` was executing
+  none of them at the time, so that result did not count. The script is fixed,
+  but this branch has not been run again on Linux.
 - First CI run failed at link time: the targets `ListenScrobbler` and
   `listenscrobbler` differ only by case and shared a build directory on NTFS.
   Fixed by renaming the executable target to `ListenScrobblerCLI`.
-- **Not verified yet:** real playback (Spotify, Media Player, a browser) on an
-  interactive desktop, a real ListenBrainz `login`/submission (which exercises
-  the NTFS permission risk below), and the `UserDefaults` persistence location.
+- **Not verified yet:** real players (Spotify, Media Player, a browser) on an
+  interactive desktop, and a real ListenBrainz `login`/submission.
 
 ## Risks to check first on Windows
 
-1. `FileManager.setAttributes([.posixPermissions: 0o600])` in
-   `ListenBrainzTokenStore.saveToken` runs inside a `do/catch` that turns any
-   error into `invalidResponse`. If corelibs throws on NTFS, `login` fails.
-   The fix is to skip POSIX permissions on Windows and use Credential Manager.
+1. POSIX permissions do not protect files on Windows:
+   `FileManager.setAttributes([.posixPermissions: 0o600])` succeeds there (the
+   test suite covers it) but only controls the read-only flag. The token and
+   the queue rely on the access list of `%LOCALAPPDATA%`. The fix is
+   Credential Manager.
 2. `GlobalSystemMediaTransportControlsSessionManager.RequestAsync()` needs an
    interactive user session. That is fine for a logon task, but it will not work
    as a Windows *service*.
@@ -87,15 +95,29 @@ layer-by-layer table. The shared commit is identical on both branches.
 swift build -c release --product listenscrobbler
 .build\release\listenscrobbler.exe doctor
 .build\release\listenscrobbler.exe watch           # play something; Ctrl+C
-.build\release\listenscrobbler.exe login <ListenBrainz user token>
+.build\release\listenscrobbler.exe login           # asks for the ListenBrainz user token
 .build\release\listenscrobbler.exe run
 
-# Start at logon (current user, hidden window):
+# Start at logon (current user). A console window stays open; closing it stops
+# the scrobbler:
 $exe = (Resolve-Path .build\release\listenscrobbler.exe).Path
 $action = New-ScheduledTaskAction -Execute $exe -Argument 'run'
 $trigger = New-ScheduledTaskTrigger -AtLogOn -User $env:USERNAME
-Register-ScheduledTask -TaskName ListenScrobbler -Action $action -Trigger $trigger
+# The defaults stop a task after three days and on battery power.
+$settings = New-ScheduledTaskSettingsSet -ExecutionTimeLimit ([TimeSpan]::Zero) `
+    -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -MultipleInstances IgnoreNew
+Register-ScheduledTask -TaskName ListenScrobbler -Action $action -Trigger $trigger -Settings $settings
 ```
+
+Do not start a second `listenscrobbler run` by hand while the task is active:
+unlike on GNU/Linux, nothing prevents it yet and listens would be counted twice.
+A track on repeat is counted once, because the helper only reports changes.
+
+`login` writes the token and, in `account.json`, its user name. With
+`LISTENBRAINZ_TOKEN` the name is asked from ListenBrainz at each start.
+
+`status` shows pending listens, listens held for another account and listens
+that ListenBrainz refused. All of them stay in `scrobble-queue.json`.
 
 ## Options for a GUI
 

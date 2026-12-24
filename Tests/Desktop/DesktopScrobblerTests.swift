@@ -22,7 +22,7 @@ final class PlayerSnapshotTests: XCTestCase {
     }
 
     func testRejectsGarbage() {
-        XCTAssertNil(PlayerSnapshot(line: ""))
+        XCTAssertNil(PlayerSnapshot(line: "Playing"))
         XCTAssertNil(PlayerSnapshot(line: "No players found"))
         XCTAssertNil(PlayerSnapshot(line: "Buffering\tx\ta\tb"))
     }
@@ -158,6 +158,10 @@ final class WindowsSMTCSourceTests: XCTestCase {
         let url = WindowsSMTCSource.powershellURL(environment: ["SystemRoot": "/win"])
         XCTAssertTrue(url.path.hasSuffix("System32/WindowsPowerShell/v1.0/powershell.exe"))
         XCTAssertTrue(WindowsSMTCSource.make(powershell: url).arguments.contains("-EncodedCommand"))
+    }
+
+    func testSilentSessionMeansThatNothingPlays() {
+        XCTAssertFalse(WindowsSMTCSource.make().isStillPlaying("Spotify.exe"))
     }
 
     /// SMTC lines end in CRLF and carry 100 ns ticks converted to µs.
