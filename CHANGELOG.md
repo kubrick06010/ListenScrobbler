@@ -2,6 +2,21 @@
 
 ## Unreleased
 
+### Fixed
+
+- Pausing and resuming a track keeps its listen count and original start time
+  instead of starting again from zero. Long tracks are no longer counted twice.
+- Queued listens stay in the queue while their service is disabled, signed out,
+  or has a rejected token, and are submitted once it is available again.
+- An invalid ListenBrainz token is reported as such and pauses submissions
+  until a token is saved or validated, instead of retrying indefinitely.
+- Listens now report the running app version to ListenBrainz.
+- MusicBrainz requests are limited to one per second and retried after a 503.
+
+### Changed
+
+- Test launches no longer use the real player, account, token, or queue.
+
 ## 1.1.7 - 2026-12-04
 
 ### Fixed
