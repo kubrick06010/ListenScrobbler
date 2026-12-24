@@ -21,6 +21,9 @@ struct ScrobbleSubmissionJob: Identifiable, Codable, Hashable {
     let backend: ScrobbleBackend
     let track: Track
     let createdAt: Date
+    /// The ListenBrainz user who heard this. Unknown for jobs from older
+    /// versions and while a new token has not been identified yet.
+    var owner: String?
     var attempts: Int
     var lastError: String?
     /// Set when the service refused this listen for good. The job stays in the
@@ -34,6 +37,7 @@ struct ScrobbleSubmissionJob: Identifiable, Codable, Hashable {
         backend: ScrobbleBackend,
         track: Track,
         createdAt: Date = .now,
+        owner: String? = nil,
         attempts: Int = 0,
         lastError: String? = nil,
         rejectedAt: Date? = nil
@@ -42,6 +46,7 @@ struct ScrobbleSubmissionJob: Identifiable, Codable, Hashable {
         self.backend = backend
         self.track = track
         self.createdAt = createdAt
+        self.owner = owner
         self.attempts = attempts
         self.lastError = lastError
         self.rejectedAt = rejectedAt
@@ -67,6 +72,7 @@ extension ScrobbleSubmissionJob {
             backend: backend,
             track: track,
             createdAt: createdAt,
+            owner: owner,
             attempts: attempts,
             lastError: lastError,
             rejectedAt: rejectedAt
@@ -92,8 +98,8 @@ protocol ScrobbleQueueStoring {
     func saveJobs(_ jobs: [ScrobbleSubmissionJob])
     /// Records that a listen is about to be counted. Returns false if the same
     /// playback was already counted by an earlier launch or another running
-    /// copy of the app: two listens of one track cannot start less than
-    /// `minimumSpacing` apart, because each needs that much play time.
+    /// copy of the app, that is, if one that started less than `minimumSpacing`
+    /// apart is on record.
     func claimListen(_ track: Track, minimumSpacing: TimeInterval) -> Bool
 }
 

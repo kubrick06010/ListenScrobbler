@@ -105,7 +105,12 @@ private struct QueueSubmissionRow: View {
                         .font(.custom("Avenir Next Regular", size: 11))
                         .foregroundStyle(.secondary)
                 }
-                if job.isRejected || isWaitingForCompatibilityService {
+                if let owner = otherOwner {
+                    Text("Heard by \(owner). It will be sent when that ListenBrainz account is connected again.")
+                        .font(.custom("Avenir Next Regular", size: 11))
+                        .foregroundStyle(.secondary)
+                }
+                if job.isRejected || isWaitingForCompatibilityService || otherOwner != nil {
                     actions
                 }
             }
@@ -139,9 +144,13 @@ private struct QueueSubmissionRow: View {
         scrobbleService.isWaitingForCompatibilityService(job)
     }
 
+    private var otherOwner: String? {
+        scrobbleService.belongsToAnotherUser(job) ? job.owner : nil
+    }
+
     private var actions: some View {
         HStack(spacing: 8) {
-            if job.isRejected {
+            if job.isRejected, otherOwner == nil {
                 Button("Retry now") {
                     Task { await scrobbleService.retryJob(id: job.id) }
                 }

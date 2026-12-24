@@ -1209,7 +1209,7 @@ final class ScrobbleServiceTests: XCTestCase {
                 url: request.url!, statusCode: isAccepted ? 200 : 401, httpVersion: nil, headerFields: nil
             )!
             let body = isAccepted
-                ? #"{"status":"ok"}"#
+                ? #"{"status":"ok","code":200,"valid":true,"user_name":"tester"}"#
                 : #"{"code":401,"error":"Invalid authorization token."}"#
             return (response, Data(body.utf8))
         }
