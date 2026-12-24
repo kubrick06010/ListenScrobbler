@@ -254,10 +254,7 @@ actor AnonymousArtworkResolver {
         urlSession: URLSession
     ) async -> FetchOutcome {
         var request = URLRequest(url: endpoint)
-        request.setValue(
-            "ListenScrobbler/1.1 (+https://github.com/kubrick06010/ListenScrobbler)",
-            forHTTPHeaderField: "User-Agent"
-        )
+        request.setValue(AppUserAgent.installed, forHTTPHeaderField: "User-Agent")
         request.setValue("application/json", forHTTPHeaderField: "Accept")
 
         do {
