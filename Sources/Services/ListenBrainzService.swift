@@ -523,7 +523,9 @@ final class ListenBrainzService {
     }
 
     func submitListen(_ track: Track) async throws {
-        guard isReadyForListenSubmission else { return }
+        // Returning quietly here would look like a successful submission and
+        // the caller would discard the listen.
+        guard isReadyForListenSubmission else { throw ListenBrainzError.missingToken }
         _ = try await submit(listenType: "single", track: track, includeTimestamp: true)
     }
 
@@ -1159,6 +1161,15 @@ final class ListenBrainzService {
         )
     }
 
+    /// The version of the app that is running. This file is also compiled into
+    /// the iOS framework, whose own version is unrelated to the app's, so the
+    /// value comes from the main bundle.
+    static func submissionClientVersion(
+        infoDictionary: [String: Any]? = Bundle.main.infoDictionary
+    ) -> String {
+        (infoDictionary?["CFBundleShortVersionString"] as? String)?.nilIfBlank ?? "unknown"
+    }
+
     private func submit(
         listenType: String,
         track: Track,
@@ -1177,7 +1188,7 @@ final class ListenBrainzService {
                         additionalInfo: ListenBrainzAdditionalInfo(
                             mediaPlayer: track.sourceApp,
                             submissionClient: "ListenScrobbler",
-                            submissionClientVersion: "1.1.0",
+                            submissionClientVersion: Self.submissionClientVersion(),
                             sourceMetadata: track.sourceMetadata
                         )
                     )
@@ -1537,12 +1548,14 @@ final class ListenBrainzService {
                 let retryAfter = http.value(forHTTPHeaderField: "Retry-After").flatMap(TimeInterval.init)
                 throw ListenBrainzError.rateLimited(retryAfter: retryAfter)
             }
+            // Before the body: ListenBrainz explains a bad token in JSON, and
+            // callers need the typed error to stop using that token.
+            if http.statusCode == 401 {
+                throw ListenBrainzError.invalidToken
+            }
             if let decoded = try? JSONDecoder().decode(APIErrorResponse.self, from: data),
                let message = decoded.error ?? decoded.message {
                 throw ListenBrainzError.api(message: message)
-            }
-            if http.statusCode == 401 {
-                throw ListenBrainzError.invalidToken
             }
             throw ListenBrainzError.api(message: "ListenBrainz returned HTTP \(http.statusCode).")
         }

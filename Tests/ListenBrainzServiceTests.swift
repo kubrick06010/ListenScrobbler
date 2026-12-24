@@ -41,6 +41,57 @@ final class ListenBrainzServiceTests: XCTestCase {
         }
     }
 
+    func testUnauthorizedResponseWithJSONBodyIsAnInvalidToken() async {
+        // Given the body ListenBrainz really sends with a 401.
+        let service = makeService(tokenStore: TestListenBrainzTokenStore(token: "expired")) { request in
+            let response = HTTPURLResponse(url: request.url!, statusCode: 401, httpVersion: nil, headerFields: nil)!
+            return (response, Data(#"{"code":401,"error":"Invalid authorization token."}"#.utf8))
+        }
+
+        // Then validating and submitting both report the typed error.
+        await XCTAssertThrowsErrorAsync(try await service.validate()) { error in
+            XCTAssertEqual(error as? ListenBrainzError, .invalidToken)
+        }
+        await XCTAssertThrowsErrorAsync(try await service.submitListen(.preview)) { error in
+            XCTAssertEqual(error as? ListenBrainzError, .invalidToken)
+        }
+    }
+
+    func testOtherClientErrorsKeepTheServerMessage() async {
+        let service = makeService(tokenStore: TestListenBrainzTokenStore(token: "token")) { request in
+            let response = HTTPURLResponse(url: request.url!, statusCode: 400, httpVersion: nil, headerFields: nil)!
+            return (response, Data(#"{"code":400,"error":"Invalid JSON document submitted."}"#.utf8))
+        }
+
+        await XCTAssertThrowsErrorAsync(try await service.submitListen(.preview)) { error in
+            XCTAssertEqual(error as? ListenBrainzError, .api(message: "Invalid JSON document submitted."))
+        }
+    }
+
+    func testSubmittingWithoutTokenFailsInsteadOfDroppingTheListen() async {
+        let service = makeService(tokenStore: TestListenBrainzTokenStore(token: nil)) { _ in
+            XCTFail("Network should not be called without a token")
+            throw URLError(.badURL)
+        }
+
+        await XCTAssertThrowsErrorAsync(try await service.submitListen(.preview)) { error in
+            XCTAssertEqual(error as? ListenBrainzError, .missingToken)
+        }
+    }
+
+    func testSubmissionClientVersionComesFromTheAppBundle() {
+        XCTAssertEqual(
+            ListenBrainzService.submissionClientVersion(infoDictionary: ["CFBundleShortVersionString": "9.8.7"]),
+            "9.8.7"
+        )
+        XCTAssertEqual(ListenBrainzService.submissionClientVersion(infoDictionary: nil), "unknown")
+        XCTAssertEqual(
+            ListenBrainzService.submissionClientVersion(),
+            Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String,
+            "Listens must carry the version of the app that sends them."
+        )
+    }
+
     func testFileTokenStorePersistsWithoutKeychain() throws {
         let tempRoot = FileManager.default.temporaryDirectory
             .appendingPathComponent("ListenScrobblerTokenStoreTests-\(UUID().uuidString)", isDirectory: true)
@@ -855,7 +906,12 @@ final class ListenBrainzServiceTests: XCTestCase {
         XCTAssertEqual(additional["duration_played"] as? Int, durationPlayed, file: file, line: line)
         XCTAssertEqual(additional["original_submission_client"] as? String, originalSubmissionClient, file: file, line: line)
         XCTAssertEqual(additional["submission_client"] as? String, "ListenScrobbler", file: file, line: line)
-        XCTAssertEqual(additional["submission_client_version"] as? String, "1.1.0", file: file, line: line)
+        XCTAssertEqual(
+            additional["submission_client_version"] as? String,
+            ListenBrainzService.submissionClientVersion(),
+            file: file,
+            line: line
+        )
     }
 
     private func fixtureData(named name: String) throws -> Data {

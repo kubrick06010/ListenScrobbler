@@ -222,6 +222,10 @@ final class ScrobbleService: ObservableObject {
     private var proxyRetryTask: Task<Void, Never>?
     private var proxySettingsObserver: NSObjectProtocol?
     private var isSubmittingQueue = false
+    /// The credentials ListenBrainz last answered with 401. Submissions stay
+    /// paused while these are the ones in use, so a queue does not keep sending
+    /// a token that is known to be bad.
+    private var rejectedListenBrainzCredentials: ListenBrainzCredentials?
     private var progressTask: Task<Void, Never>?
     private var exploreTask: Task<Void, Never>?
     private var profileTask: Task<Void, Never>?
@@ -432,15 +436,20 @@ final class ScrobbleService: ObservableObject {
             username: listenBrainzUsername
         )
 
+        let previouslySubmittable = submittableBackends
         do {
             try listenBrainz.update(settings: settings, token: token)
+            if token?.nilIfBlank != nil {
+                // The user entered a token on purpose, so give it a fresh try.
+                rejectedListenBrainzCredentials = nil
+            }
             refreshListenBrainzState()
             refreshBackendName()
             if !isEnabled {
                 listenBrainzAuthenticated = false
                 listenBrainzStatus = AppLocalization.string("Configured but disabled")
             }
-            scheduleRetryIfNeeded()
+            updateRetrySchedule(previouslySubmittable: previouslySubmittable)
         } catch {
             handleListenBrainz(error: error)
         }
@@ -454,8 +463,13 @@ final class ScrobbleService: ObservableObject {
             return
         }
 
+        let previouslySubmittable = submittableBackends
+        let credentials = listenBrainzCredentials
         do {
             let validation = try await listenBrainz.validate()
+            if validation.isValid, rejectedListenBrainzCredentials == credentials {
+                rejectedListenBrainzCredentials = nil
+            }
             listenBrainzAuthenticated = validation.isValid
             listenBrainzUsername = validation.username
             listenBrainzStatus = validation.isValid
@@ -463,7 +477,7 @@ final class ScrobbleService: ObservableObject {
                 : validation.message
             refreshListenBrainzState()
             refreshBackendName()
-            scheduleRetryIfNeeded()
+            updateRetrySchedule(previouslySubmittable: previouslySubmittable)
             await refreshListenBrainzStats()
             await refreshListenBrainzArtistMap()
             await refreshListenBrainzArtistAffinity()
@@ -473,8 +487,12 @@ final class ScrobbleService: ObservableObject {
             await refreshListenBrainzPins()
             await refreshListenBrainzPlaylists()
         } catch {
+            if error as? ListenBrainzError == .invalidToken {
+                rejectedListenBrainzCredentials = credentials
+            }
             listenBrainzAuthenticated = false
             handleListenBrainz(error: error)
+            updateRetrySchedule(previouslySubmittable: previouslySubmittable)
         }
     }
 
@@ -1167,6 +1185,7 @@ final class ScrobbleService: ObservableObject {
             return
         }
 
+        let previouslySubmittable = submittableBackends
         do {
             let session = try await api.authenticate(username: username, password: password)
             sessionStore.save(session)
@@ -1177,7 +1196,7 @@ final class ScrobbleService: ObservableObject {
             separationByUser = [:]
             separationStatus = AppLocalization.string("Not calculated")
             socialGraph = nil
-            scheduleRetryIfNeeded()
+            updateRetrySchedule(previouslySubmittable: previouslySubmittable)
             await validateSessionOnStartup()
             await refreshProfileData()
             await refreshScrobblesData()
@@ -1264,6 +1283,7 @@ final class ScrobbleService: ObservableObject {
         }) else {
             return
         }
+        let previouslySubmittable = submittableBackends
         sessionStore.setActive(username: targetSession.name)
         api.restoreSession(targetSession)
         storedAccounts = sessionStore.allSessions()
@@ -1274,7 +1294,7 @@ final class ScrobbleService: ObservableObject {
         separationByUser = [:]
         separationStatus = AppLocalization.string("Not calculated")
         socialGraph = nil
-        scheduleRetryIfNeeded()
+        updateRetrySchedule(previouslySubmittable: previouslySubmittable)
         await validateSessionOnStartup()
         await refreshProfileData()
         await refreshScrobblesData()
@@ -2096,7 +2116,9 @@ final class ScrobbleService: ObservableObject {
     }
 
     func submitQueued() async {
-        guard scrobblingEnabled, hasSubmissionBackend else {
+        // Jobs whose backend is switched off, signed out or has a rejected
+        // token are held in the queue. On their own they are no reason to run.
+        guard scrobblingEnabled, !submittableBackends.isEmpty else {
             cancelRetrySchedule()
             return
         }
@@ -2105,79 +2127,82 @@ final class ScrobbleService: ObservableObject {
         // the running pass reschedules itself if anything is left.
         guard !isSubmittingQueue else { return }
         isSubmittingQueue = true
-        defer { isSubmittingQueue = false }
         cancelRetrySchedule()
         queueSubmitAttempts += 1
         lastAPIError = nil
-        listenBrainzLastError = nil
-        var pending = queuedSubmissionJobs
-        let submittedJobIDs = Set(pending.map(\.id))
-        var retryableFailures: [ScrobbleSubmissionJob] = []
-        var shouldRetry = false
-        var shouldStop = false
+        if !isListenBrainzTokenRejected {
+            listenBrainzLastError = nil
+        }
+        var finishedJobIDs: Set<UUID> = []
+        var failedJobs: [UUID: ScrobbleSubmissionJob] = [:]
+        var didSubmit = false
 
-        while !pending.isEmpty, !shouldStop {
-            var job = pending.removeFirst()
+        for job in queuedSubmissionJobs {
+            // Checked per job: a failure earlier in this pass can take the
+            // backend out of action for the jobs that follow.
+            guard canSubmit(to: job.backend) else { continue }
+            let credentials = listenBrainzCredentials
             do {
                 switch job.backend {
                 case .compatibility:
-                    guard isAuthenticated else {
-                        continue
-                    }
                     try await api.scrobble(job.track)
                 case .listenBrainz:
-                    guard listenBrainz.isReadyForListenSubmission else {
-                        continue
-                    }
                     try await listenBrainz.submitListen(job.track)
                     listenBrainzStatus = AppLocalization.string("Submitted listen")
                 }
                 recentScrobbles[job.track.fingerprint] = .now
+                finishedJobIDs.insert(job.id)
+                didSubmit = true
             } catch {
                 queueSubmitFailures += 1
-                job.attempts += 1
-                job.lastError = error.localizedDescription
+                var failedJob = job
+                failedJob.attempts += 1
+                failedJob.lastError = error.localizedDescription
+                failedJobs[job.id] = failedJob
 
+                if error as? ListenBrainzError == .invalidToken {
+                    rejectedListenBrainzCredentials = credentials
+                }
                 if error is ListenBrainzError {
                     handleListenBrainz(error: error)
                 } else {
                     handle(error: error)
                 }
 
-                if isRetryableSubmissionError(error) {
-                    shouldRetry = true
-                    retryableFailures.append(job)
-                    continue
-                }
-
-                // Drop permanently-failing submissions so the queue can keep moving.
-                if let apiError = error as? CompatibilityAPIError {
-                    switch apiError {
-                    case .missingSession, .invalidSession, .invalidCredentials:
+                switch submissionFailure(for: error) {
+                case .retryable:
+                    break
+                case .needsAuthentication:
+                    // Keep the job until the user signs in again. Signing out
+                    // holds the remaining jobs for the same backend.
+                    if job.backend == .compatibility {
                         signOut()
-                        shouldRetry = false
-                        shouldStop = true
-                    default:
-                        break
                     }
+                case .permanent:
+                    // Drop permanently-failing submissions so the queue can keep moving.
+                    finishedJobIDs.insert(job.id)
                 }
             }
         }
 
-        pending.append(contentsOf: retryableFailures)
-        // Tracks that finished playing while this pass awaited the network were
-        // appended to the live queue; keep them instead of overwriting them.
-        let queuedDuringSubmission = queuedSubmissionJobs.filter { !submittedJobIDs.contains($0.id) }
-        pending.append(contentsOf: queuedDuringSubmission)
-        queuedSubmissionJobs = pending
-        queuedScrobbles = uniqueQueuedTracks(from: pending)
-        if queuedSubmissionJobs.isEmpty {
+        // Edit the live queue instead of replacing it: tracks that finished
+        // playing, or a queue the user cleared, while this pass awaited the
+        // network must not be undone.
+        queuedSubmissionJobs = queuedSubmissionJobs.compactMap { job in
+            finishedJobIDs.contains(job.id) ? nil : failedJobs[job.id] ?? job
+        }
+        queuedScrobbles = uniqueQueuedTracks(from: queuedSubmissionJobs)
+        persistQueue()
+        if didSubmit {
             lastSubmittedAt = .now
+        }
+
+        isSubmittingQueue = false
+        if submittableBackends.isEmpty {
             resetRetryBackoff()
-        } else if shouldRetry || !queuedDuringSubmission.isEmpty {
+        } else {
             scheduleRetryIfNeeded()
         }
-        persistQueue()
     }
 
     func queueCurrentTrack() {
@@ -2186,7 +2211,7 @@ final class ScrobbleService: ObservableObject {
     }
 
     func retryQueueNow() async {
-        guard scrobblingEnabled, hasSubmissionBackend else { return }
+        guard scrobblingEnabled else { return }
         resetRetryBackoff()
         await submitQueued()
     }
@@ -2370,27 +2395,34 @@ final class ScrobbleService: ObservableObject {
         queueStore.saveJobs(queuedSubmissionJobs)
     }
 
-    private func isRetryableSubmissionError(_ error: Error) -> Bool {
+    private enum SubmissionFailure {
+        /// Try again later with backoff.
+        case retryable
+        /// Pointless to repeat until the user signs in or saves a new token.
+        case needsAuthentication
+        /// The service refused this listen for good.
+        case permanent
+    }
+
+    private func submissionFailure(for error: Error) -> SubmissionFailure {
         if let listenBrainzError = error as? ListenBrainzError {
             switch listenBrainzError {
             case .missingToken, .invalidToken:
-                return false
+                return .needsAuthentication
             case .invalidResponse, .api, .rateLimited, .transport:
-                return true
+                return .retryable
             }
         }
         guard let apiError = error as? CompatibilityAPIError else {
-            return true
+            return .retryable
         }
         switch apiError {
-        case .networkUnavailable, .transport, .rateLimited:
-            return true
+        case .networkUnavailable, .transport, .rateLimited, .invalidResponse:
+            return .retryable
         case .missingSession, .invalidCredentials, .invalidSession:
-            return false
-        case .invalidResponse:
-            return true
+            return .needsAuthentication
         case .api:
-            return false
+            return .permanent
         }
     }
 
@@ -2446,8 +2478,11 @@ final class ScrobbleService: ObservableObject {
     }
 
     private func scheduleRetryIfNeeded() {
-        guard scrobblingEnabled, hasSubmissionBackend else { return }
-        guard !queuedSubmissionJobs.isEmpty else { return }
+        // Held jobs alone must not schedule anything, or the timer would fire
+        // forever and grow the backoff without sending a single request.
+        guard scrobblingEnabled, !submittableBackends.isEmpty else { return }
+        // The running pass schedules the next one itself when it ends.
+        guard !isSubmittingQueue else { return }
         guard !isRetryScheduled else { return }
 
         let jittered = max(1, Int(Double(retryDelaySeconds) * retryJitter()))
@@ -2471,6 +2506,18 @@ final class ScrobbleService: ObservableObject {
         }
 
         retryDelaySeconds = min(retryDelaySeconds * 2, 7200)
+    }
+
+    /// Call after a change to a backend's settings or session. Jobs that were
+    /// held until now start with a fresh backoff instead of waiting out one
+    /// that grew for another backend; if nothing is left to send, a pending
+    /// retry is dropped.
+    private func updateRetrySchedule(previouslySubmittable: Set<ScrobbleBackend>) {
+        let submittable = submittableBackends
+        if submittable.isEmpty || !submittable.isSubset(of: previouslySubmittable) {
+            resetRetryBackoff()
+        }
+        scheduleRetryIfNeeded()
     }
 
     private func cancelRetrySchedule() {
@@ -3595,8 +3642,34 @@ final class ScrobbleService: ObservableObject {
         }
     }
 
-    private var hasSubmissionBackend: Bool {
-        isAuthenticated || listenBrainz.isReadyForListenSubmission
+    /// Backends that have queued jobs and can take them right now.
+    private var submittableBackends: Set<ScrobbleBackend> {
+        Set(queuedSubmissionJobs.map(\.backend)).filter { canSubmit(to: $0) }
+    }
+
+    private func canSubmit(to backend: ScrobbleBackend) -> Bool {
+        switch backend {
+        case .compatibility:
+            return isAuthenticated
+        case .listenBrainz:
+            return listenBrainz.isReadyForListenSubmission && !isListenBrainzTokenRejected
+        }
+    }
+
+    private struct ListenBrainzCredentials: Equatable {
+        let token: String
+        let baseURL: URL
+    }
+
+    private var listenBrainzCredentials: ListenBrainzCredentials? {
+        listenBrainz.token.map {
+            ListenBrainzCredentials(token: $0, baseURL: listenBrainz.settings.baseURL)
+        }
+    }
+
+    private var isListenBrainzTokenRejected: Bool {
+        guard let rejectedListenBrainzCredentials else { return false }
+        return rejectedListenBrainzCredentials == listenBrainzCredentials
     }
 
     private var activeSubmissionBackends: [ScrobbleBackend] {
@@ -3637,6 +3710,10 @@ final class ScrobbleService: ObservableObject {
             listenBrainzStatus = hasToken
                 ? AppLocalization.string("Configured but disabled")
                 : AppLocalization.string("Not configured")
+        } else if isListenBrainzTokenRejected {
+            let message = ListenBrainzError.invalidToken.localizedDescription
+            listenBrainzAuthenticated = false
+            listenBrainzStatus = AppLocalization.string("Failed: \(message)")
         } else if let username = settings.username {
             listenBrainzAuthenticated = hasToken
             listenBrainzStatus = hasToken
