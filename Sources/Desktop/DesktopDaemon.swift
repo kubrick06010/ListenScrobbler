@@ -18,6 +18,7 @@ actor DesktopSubmitter {
     private let listenBrainz: ListenBrainzService
     private let queueStore: ScrobbleQueueStoring
     private let accountName: @Sendable () -> String?
+    private let resolveAccount: @Sendable () async -> Void
     private let log: @Sendable (String) -> Void
     private let dryRun: Bool
     private var isFlushing = false
@@ -29,12 +30,14 @@ actor DesktopSubmitter {
         listenBrainz: ListenBrainzService,
         queueStore: ScrobbleQueueStoring,
         accountName: @escaping @Sendable () -> String? = { nil },
+        resolveAccount: @escaping @Sendable () async -> Void = {},
         dryRun: Bool = false,
         log: @escaping @Sendable (String) -> Void
     ) {
         self.listenBrainz = listenBrainz
         self.queueStore = queueStore
         self.accountName = accountName
+        self.resolveAccount = resolveAccount
         self.dryRun = dryRun
         self.log = log
     }
@@ -64,15 +67,19 @@ actor DesktopSubmitter {
             jobs.append(job)
             saveJobs(jobs)
         }
-        if let data = try? JSONEncoder().encode(track) {
+        let earlier = lastListens().filter { $0.sourceApp != track.sourceApp }
+        if let data = try? JSONEncoder().encode(Array(([track] + earlier).prefix(10))) {
             try? data.write(to: lastListenURL, options: .atomic)
             try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: lastListenURL.path)
         }
     }
 
-    /// The last listen counted by this or an earlier run of the daemon.
-    func lastListen() -> Track? {
-        (try? Data(contentsOf: lastListenURL)).flatMap { try? JSONDecoder().decode(Track.self, from: $0) }
+    /// The last listen of each player counted by this or an earlier run of the
+    /// daemon, newest first. Earlier versions stored a single listen.
+    func lastListens() -> [Track] {
+        guard let data = try? Data(contentsOf: lastListenURL) else { return [] }
+        if let tracks = try? JSONDecoder().decode([Track].self, from: data) { return tracks }
+        return (try? JSONDecoder().decode(Track.self, from: data)).map { [$0] } ?? []
     }
 
     /// Sends the queue, least tried and oldest first, so that a listen that
@@ -84,6 +91,7 @@ actor DesktopSubmitter {
         isFlushing = true
         defer { isFlushing = false }
         if let unsavedJobs { saveJobs(unsavedJobs) }
+        await resolveAccount()
 
         var tried: Set<UUID> = []
         // The queue is read again each time: listens arrive while sending.
@@ -147,8 +155,8 @@ actor DesktopSubmitter {
     }
 
     private func isForCurrentAccount(_ job: ScrobbleSubmissionJob) -> Bool {
-        guard let owner = job.owner, let current = accountName() else { return true }
-        return owner.lowercased() == current.lowercased()
+        guard let owner = job.owner else { return true }
+        return owner.lowercased() == accountName()?.lowercased()
     }
 
     private func replaceJob(_ job: ScrobbleSubmissionJob, with replacement: ScrobbleSubmissionJob?) {
@@ -214,7 +222,7 @@ final class DesktopDaemon {
         }
 
         let submitter = submitter
-        var session = DesktopScrobbleSession(lastListened: await submitter.lastListen())
+        var session = DesktopScrobbleSession(lastListened: await submitter.lastListens())
         var previousDate: Date?
         Task { await submitter.flushQueue() }
         for await (input, date) in stream {

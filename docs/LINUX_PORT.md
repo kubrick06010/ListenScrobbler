@@ -50,7 +50,7 @@ scrobbler (working and verified); a full GUI requires a new UI layer.**
   token), desktop sessions other than a bare D-Bus session, x86_64.
 
 Changes made after that run (queue before sending, hidden token prompt, daemon
-lock, query for the player still playing) were built and tested on macOS only
+lock, account file, query for the player still playing) were built and tested on macOS only
 and still have to go through `script/linux_test.sh`.
 
 ## Runtime layout
@@ -64,7 +64,9 @@ and still have to go through `script/linux_test.sh`.
   read is kept as `scrobble-queue.unreadable-*.json`.
 - `last-listen.json` and `daemon.lock` in the same folder keep a restarted or
   second daemon from counting a play twice.
-- Settings: `~/.config/listenscrobbler.plist` (Foundation `UserDefaults`).
+- `account.json` in the same folder has the user name of the stored token. With
+  `LISTENBRAINZ_TOKEN` the name is asked from ListenBrainz at each start, and
+  listens of a named account wait until it is known.
 - Logs: stdout → `journalctl --user -u listenscrobbler`.
 
 ## Try it

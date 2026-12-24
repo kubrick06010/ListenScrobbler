@@ -7,10 +7,11 @@ import Foundation
 /// D-Bus signal plumbing, so the Swift side needs no D-Bus bindings. A native
 /// D-Bus client can replace it later behind the same `PlayerLineSource`.
 enum LinuxMPRISSource {
-    /// `{{status}}\t{{playerName}}\t…` in the shared `PlayerSnapshot` format.
+    /// `{{status}}\t{{playerInstance}}\t…` in the shared `PlayerSnapshot` format.
+    /// The instance tells two windows of the same player apart.
     /// Real tab characters are passed in argv; no shell is involved.
     static let format = [
-        "{{status}}", "{{playerName}}", "{{artist}}", "{{title}}",
+        "{{status}}", "{{playerInstance}}", "{{artist}}", "{{title}}",
         "{{album}}", "{{mpris:length}}", "{{position}}",
     ].joined(separator: "\t")
 

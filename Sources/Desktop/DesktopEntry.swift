@@ -25,6 +25,7 @@ public enum DesktopEntry {
         var args = Array(arguments.dropFirst())
         let command = args.isEmpty ? "help" : args.removeFirst()
         let service = makeService()
+        let account = makeAccount(service: service)
 
         switch command {
         case "login":
@@ -37,13 +38,13 @@ public enum DesktopEntry {
                 return 64
             }
             guard let token = SecretPrompt.readLine(prompt: "ListenBrainz user token: ")?
-                .trimmingCharacters(in: .whitespacesAndNewlines).nilIfBlank else {
+                .trimmingCharacters(in: tokenPadding).nilIfBlank else {
                 fail("no token given; copy yours from https://listenbrainz.org/settings/")
                 return 64
             }
             do {
-                let username = try await logIn(token: token, service: service)
-                print("Logged in as \(username ?? "?"). Restart `listenscrobbler run` if it is active.")
+                let username = try await logIn(token: token, service: service, account: account)
+                print("Logged in as \(username ?? "?").")
                 if tokenFromEnvironment != nil {
                     print("LISTENBRAINZ_TOKEN is set and will be used instead of this token.")
                 }
@@ -55,6 +56,7 @@ public enum DesktopEntry {
 
         case "logout":
             service.clear()
+            try? account.forget()
             guard service.token == nil || tokenFromEnvironment != nil else {
                 fail("the stored token could not be removed")
                 return 1
@@ -63,7 +65,8 @@ public enum DesktopEntry {
             if tokenFromEnvironment != nil {
                 print("LISTENBRAINZ_TOKEN is still set and will be used.")
             }
-            let pending = await makeSubmitter(service: service).summary().pending.count
+            let summary = await makeSubmitter(service: service, account: account).summary()
+            let pending = summary.pending.count + summary.otherAccounts.count
             if pending > 0 {
                 print("\(pending) pending listen(s) are kept until you log in again.")
             }
@@ -71,8 +74,9 @@ public enum DesktopEntry {
 
         case "status":
             print("platform:  \(DesktopPlatformSupport.platformName)")
-            print("account:   \(accountDescription(service))")
-            queueReport(await makeSubmitter(service: service).summary()).forEach { print($0) }
+            await account.resolve(using: service)
+            print("account:   \(accountDescription(service, account: account))")
+            queueReport(await makeSubmitter(service: service, account: account).summary()).forEach { print($0) }
             DesktopPlatformSupport.diagnostics().forEach { print("player:    \($0)") }
             return 0
 
@@ -97,7 +101,7 @@ public enum DesktopEntry {
             log("listening via \(source.name) (\(DesktopPlatformSupport.platformName))\(dryRun ? ", dry run" : "")")
             let daemon = DesktopDaemon(
                 monitor: LineProcessPlayerMonitor(source: source),
-                submitter: makeSubmitter(service: service, dryRun: dryRun)
+                submitter: makeSubmitter(service: service, account: account, dryRun: dryRun)
             )
             await daemon.run()
             return 0
@@ -147,13 +151,20 @@ public enum DesktopEntry {
 
     // MARK: - Helpers
 
+    /// Windows PowerShell puts a byte order mark before text that it pipes.
+    static let tokenPadding = CharacterSet.whitespacesAndNewlines.union(CharacterSet(charactersIn: "\u{FEFF}"))
+
     /// Checks the token before replacing the stored one.
-    static func logIn(token: String, service: ListenBrainzService) async throws -> String? {
+    static func logIn(token: String, service: ListenBrainzService, account: DesktopAccount) async throws -> String? {
         let validation = try await service.validate(candidateToken: token)
+        // A running daemon must never see the new token with the old name.
+        try account.forget()
         try service.update(settings: service.settings, token: token)
         var settings = enabledSettings(service.settings)
         settings.username = validation.username
         try service.update(settings: settings, token: nil)
+        // Without the file the name is asked for again when it is needed.
+        if let username = validation.username?.nilIfBlank { try? account.save(name: username) }
         return validation.username
     }
 
@@ -177,9 +188,10 @@ public enum DesktopEntry {
         return lines
     }
 
-    private static func accountDescription(_ service: ListenBrainzService) -> String {
-        if tokenFromEnvironment != nil { return "token from LISTENBRAINZ_TOKEN" }
-        return service.token == nil ? "not logged in" : (service.settings.username ?? "token stored")
+    private static func accountDescription(_ service: ListenBrainzService, account: DesktopAccount) -> String {
+        guard service.token != nil else { return "not logged in" }
+        let name = account.name ?? "name not known yet"
+        return tokenFromEnvironment == nil ? name : "\(name) (token from LISTENBRAINZ_TOKEN)"
     }
 
     /// Two daemons would count every listen twice. Held until the process ends.
@@ -200,19 +212,32 @@ public enum DesktopEntry {
 
     private static func makeService() -> ListenBrainzService {
         let settingsStore = ListenBrainzSettingsStore(tokenStore: EnvironmentTokenStore())
-        if tokenFromEnvironment != nil,
-           !settingsStore.load().isEnabled {
+        // Having a token is what counts: outside Apple platforms these settings
+        // may not outlive the process that saved them.
+        if settingsStore.token()?.nilIfBlank != nil, !settingsStore.load().isEnabled {
             settingsStore.save(enabledSettings(settingsStore.load()))
         }
         return ListenBrainzService(settingsStore: settingsStore)
     }
 
-    private static func makeSubmitter(service: ListenBrainzService, dryRun: Bool = false) -> DesktopSubmitter {
+    private static func makeAccount(service: ListenBrainzService) -> DesktopAccount {
+        DesktopAccount(
+            directory: ScrobbleQueueStore().queueFileURL.deletingLastPathComponent(),
+            currentToken: { service.token },
+            environmentToken: { tokenFromEnvironment }
+        )
+    }
+
+    private static func makeSubmitter(
+        service: ListenBrainzService,
+        account: DesktopAccount,
+        dryRun: Bool = false
+    ) -> DesktopSubmitter {
         DesktopSubmitter(
             listenBrainz: service,
             queueStore: ScrobbleQueueStore(),
-            // The stored user name says nothing about a token from outside.
-            accountName: { tokenFromEnvironment == nil ? service.settings.username : nil },
+            accountName: { account.name },
+            resolveAccount: { await account.resolve(using: service) },
             dryRun: dryRun,
             log: { log($0) }
         )

@@ -22,6 +22,7 @@ final class LineProcessPlayerMonitor: PlayerMonitor {
 
     private let source: PlayerLineSource
     private let restartDelay: TimeInterval
+    private let checkInterval: TimeInterval
     private let queue = DispatchQueue(label: "org.listenscrobbler.desktop.player-lines")
     private var process: Process?
     private var normalizer: PlayerSnapshotNormalizer
@@ -29,9 +30,10 @@ final class LineProcessPlayerMonitor: PlayerMonitor {
     private var isRunning = false
     private var state = "idle"
 
-    init(source: PlayerLineSource, restartDelay: TimeInterval = 3) {
+    init(source: PlayerLineSource, restartDelay: TimeInterval = 3, checkInterval: TimeInterval = 15) {
         self.source = source
         self.restartDelay = restartDelay
+        self.checkInterval = checkInterval
         self.normalizer = PlayerSnapshotNormalizer(displayName: source.displayName)
     }
 
@@ -39,6 +41,7 @@ final class LineProcessPlayerMonitor: PlayerMonitor {
         queue.async {
             self.isRunning = true
             self.launch()
+            self.scheduleCheck()
         }
     }
 
@@ -48,6 +51,14 @@ final class LineProcessPlayerMonitor: PlayerMonitor {
             process?.terminate()
             process = nil
             state = "stopped"
+        }
+    }
+
+    private func scheduleCheck() {
+        queue.asyncAfter(deadline: .now() + checkInterval) { [weak self] in
+            guard let self, self.isRunning else { return }
+            self.normalizer.checkActivePlayer(isStillPlaying: self.source.isStillPlaying).forEach { self.onEvent?($0) }
+            self.scheduleCheck()
         }
     }
 

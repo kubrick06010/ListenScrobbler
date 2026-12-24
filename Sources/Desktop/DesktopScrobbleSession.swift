@@ -29,11 +29,13 @@ struct DesktopScrobbleSession {
     private var accumulated: TimeInterval = 0
     private var playingSince: Date?
     private var hasScrobbledCurrent = false
-    private var lastListened: Track?
+    /// By player: a track paused in one stays counted while another plays.
+    private var lastListened: [String?: Track]
 
-    /// - Parameter lastListened: the last listen counted by an earlier run.
-    init(lastListened: Track? = nil) {
-        self.lastListened = lastListened
+    /// - Parameter lastListened: the last listen of each player counted by an
+    ///   earlier run, newest first.
+    init(lastListened: [Track] = []) {
+        self.lastListened = Dictionary(lastListened.map { ($0.sourceApp, $0) }, uniquingKeysWith: { first, _ in first })
     }
 
     func elapsed(at now: Date) -> TimeInterval {
@@ -93,12 +95,13 @@ struct DesktopScrobbleSession {
 
     /// A track first seen beyond the point where the previous listen of the
     /// same track was counted is still that play: the player, its helper or
-    /// the daemon was restarted. A new play starts near zero.
+    /// the daemon was restarted. A new play starts near zero, and a pause does
+    /// not last more than a day.
     private func isAlreadyCounted(_ track: Track, at now: Date) -> Bool {
-        guard let last = lastListened else { return false }
+        guard let last = lastListened[track.sourceApp] else { return false }
         return last.artist.lowercased() == track.artist.lowercased()
             && last.title.lowercased() == track.title.lowercased()
-            && last.sourceApp == track.sourceApp
+            && now.timeIntervalSince(last.startedAt) < 24 * 60 * 60
             && now.timeIntervalSince(track.startedAt) + 5 >= Self.threshold(for: track)
     }
 
@@ -110,7 +113,7 @@ struct DesktopScrobbleSession {
         guard let track = currentTrack, !hasScrobbledCurrent, Self.isScrobblable(track) else { return [] }
         guard elapsed(at: now) >= Self.threshold(for: track) else { return [] }
         hasScrobbledCurrent = true
-        lastListened = track
+        lastListened[track.sourceApp] = track
         return [.scrobble(track)]
     }
 }
