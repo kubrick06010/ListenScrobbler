@@ -299,6 +299,20 @@ enum ListenBrainzError: LocalizedError, Equatable {
     }
 }
 
+/// A failed listen submission with what the server said about it, for callers
+/// that decide whether and when to send the listen again.
+struct ListenBrainzRequestFailure: LocalizedError, Equatable {
+    let error: ListenBrainzError
+    /// `nil` when there was no HTTP response, for example without a network.
+    var statusCode: Int?
+    /// ListenBrainz itself answered 400: this listen is never going to be
+    /// accepted. A 400 without its JSON error, such as one from a proxy or a
+    /// captive portal, does not count.
+    var isPermanentRejection = false
+
+    var errorDescription: String? { error.errorDescription }
+}
+
 final class ListenBrainzSettingsStore {
     private let defaults: UserDefaults
     private let tokenStore: ListenBrainzTokenStoring
@@ -478,6 +492,15 @@ final class ListenBrainzService {
 
     func validate() async throws -> ListenBrainzValidation {
         guard let token else { throw ListenBrainzError.missingToken }
+        let validation = try await validate(candidateToken: token)
+        var updated = settings
+        updated.username = validation.username
+        settingsStore.save(updated)
+        return validation
+    }
+
+    /// Checks a token without storing it or changing any setting.
+    func validate(candidateToken token: String) async throws -> ListenBrainzValidation {
         let url = settings.baseURL.appendingPathComponent("1/validate-token")
         var request = URLRequest(url: url)
         request.setValue("Token \(token)", forHTTPHeaderField: "Authorization")
@@ -488,9 +511,6 @@ final class ListenBrainzService {
         guard decoded.valid else {
             throw ListenBrainzError.invalidToken
         }
-        var updated = settings
-        updated.username = decoded.userName
-        settingsStore.save(updated)
         return ListenBrainzValidation(
             isValid: true,
             username: decoded.userName,
@@ -510,8 +530,22 @@ final class ListenBrainzService {
     }
 
     func submitListen(_ track: Track) async throws {
-        guard isReadyForListenSubmission else { return }
+        // Returning quietly here would look like a successful submission and
+        // the caller would discard the listen.
+        guard isReadyForListenSubmission else { throw ListenBrainzError.missingToken }
         _ = try await submit(listenType: "single", track: track, includeTimestamp: true)
+    }
+
+    /// Same request as `submitListen(_:)`, but every `ListenBrainzError` is
+    /// thrown as a `ListenBrainzRequestFailure` that carries it together with
+    /// the status code.
+    func submitListenReportingFailure(_ track: Track) async throws {
+        do {
+            guard isReadyForListenSubmission else { throw ListenBrainzError.missingToken }
+            _ = try await submit(listenType: "single", track: track, includeTimestamp: true, reportsFailure: true)
+        } catch let error as ListenBrainzError {
+            throw ListenBrainzRequestFailure(error: error)
+        }
     }
 
     func fetchStatsSnapshot(username: String, range: ListenBrainzStatsRange, count: Int = 25) async throws -> ListenBrainzStatsSnapshot {
@@ -1150,7 +1184,8 @@ final class ListenBrainzService {
         listenType: String,
         track: Track,
         includeTimestamp: Bool,
-        queryItems: [URLQueryItem] = []
+        queryItems: [URLQueryItem] = [],
+        reportsFailure: Bool = false
     ) async throws -> ListenBrainzSubmitResponse {
         let payload = ListenBrainzSubmitRequest(
             listenType: listenType,
@@ -1171,7 +1206,12 @@ final class ListenBrainzService {
                 )
             ]
         )
-        let data = try await postAuthorized(pathComponents: ["1", "submit-listens"], queryItems: queryItems, body: payload)
+        let data = try await postAuthorized(
+            pathComponents: ["1", "submit-listens"],
+            queryItems: queryItems,
+            body: payload,
+            reportsFailure: reportsFailure
+        )
         guard !data.isEmpty else { return ListenBrainzSubmitResponse(status: nil, recordingMSID: nil) }
         return try JSONDecoder().decode(ListenBrainzSubmitResponse.self, from: data)
     }
@@ -1192,7 +1232,8 @@ final class ListenBrainzService {
     private func postAuthorized<T: Encodable>(
         pathComponents: [String],
         queryItems: [URLQueryItem] = [],
-        body: T
+        body: T,
+        reportsFailure: Bool = false
     ) async throws -> Data {
         guard let token else { throw ListenBrainzError.missingToken }
         var components = URLComponents(url: pathURL(pathComponents), resolvingAgainstBaseURL: false)
@@ -1203,7 +1244,7 @@ final class ListenBrainzService {
         request.setValue("Token \(token)", forHTTPHeaderField: "Authorization")
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         request.httpBody = try JSONEncoder().encode(body)
-        return try await send(request, allowNoContent: false)
+        return try await send(request, allowNoContent: false, reportsFailure: reportsFailure)
     }
 
     private func postPublicJSON<Body: Encodable, Response: Decodable>(
@@ -1467,7 +1508,16 @@ final class ListenBrainzService {
         return try JSONDecoder().decode(T.self, from: data)
     }
 
-    private func send(_ request: URLRequest, allowNoContent: Bool, maxRetries: Int = 2) async throws -> Data {
+    /// Longest wait worth holding a request open for. ListenBrainz resets its
+    /// limit every few seconds; anything longer is left to the caller.
+    private static let maxInlineRetryDelay: TimeInterval = 15
+
+    private func send(
+        _ request: URLRequest,
+        allowNoContent: Bool,
+        maxRetries: Int = 2,
+        reportsFailure: Bool = false
+    ) async throws -> Data {
         var attempt = 0
 
         while true {
@@ -1476,12 +1526,16 @@ final class ListenBrainzService {
                 if allowNoContent, let http = response as? HTTPURLResponse, http.statusCode == 204 {
                     return Data()
                 }
-                try validateHTTP(response: response, data: data)
+                if let failure = requestFailure(response: response, data: data) {
+                    throw failure
+                }
                 return data
             } catch {
-                let mapped = mapTransportError(error)
+                let failure = error as? ListenBrainzRequestFailure
+                let mapped = failure?.error ?? mapTransportError(error)
                 let delay = retryDelay(for: mapped, attempt: attempt)
-                guard let delay, attempt < maxRetries else {
+                guard let delay, delay <= Self.maxInlineRetryDelay, attempt < maxRetries else {
+                    if reportsFailure, let failure { throw failure }
                     throw mapped
                 }
                 attempt += 1
@@ -1516,23 +1570,37 @@ final class ListenBrainzService {
     }
 
     private func validateHTTP(response: URLResponse, data: Data) throws {
+        if let failure = requestFailure(response: response, data: data) {
+            throw failure.error
+        }
+    }
+
+    private func requestFailure(response: URLResponse, data: Data) -> ListenBrainzRequestFailure? {
         guard let http = response as? HTTPURLResponse else {
-            throw ListenBrainzError.invalidResponse
+            return ListenBrainzRequestFailure(error: .invalidResponse)
         }
-        guard (200..<300).contains(http.statusCode) else {
-            if http.statusCode == 429 {
-                let retryAfter = http.value(forHTTPHeaderField: "Retry-After").flatMap(TimeInterval.init)
-                throw ListenBrainzError.rateLimited(retryAfter: retryAfter)
-            }
-            if let decoded = try? JSONDecoder().decode(APIErrorResponse.self, from: data),
-               let message = decoded.error ?? decoded.message {
-                throw ListenBrainzError.api(message: message)
-            }
-            if http.statusCode == 401 {
-                throw ListenBrainzError.invalidToken
-            }
-            throw ListenBrainzError.api(message: "ListenBrainz returned HTTP \(http.statusCode).")
+        let status = http.statusCode
+        guard !(200..<300).contains(status) else { return nil }
+
+        if status == 429 {
+            // Values such as "inf" or "-1" cannot be waited for.
+            let wait = http.value(forHTTPHeaderField: "Retry-After")
+                .flatMap(TimeInterval.init)
+                .flatMap { $0.isFinite && $0 >= 0 ? min($0, 3600) : nil }
+            return ListenBrainzRequestFailure(error: .rateLimited(retryAfter: wait), statusCode: status)
         }
+        // Before the body: ListenBrainz explains a bad token in JSON, and
+        // callers need the typed error to stop using that token.
+        if status == 401 {
+            return ListenBrainzRequestFailure(error: .invalidToken, statusCode: status)
+        }
+        let decoded = try? JSONDecoder().decode(APIErrorResponse.self, from: data)
+        let message = decoded?.error ?? decoded?.message
+        return ListenBrainzRequestFailure(
+            error: .api(message: message ?? "ListenBrainz returned HTTP \(status)."),
+            statusCode: status,
+            isPermanentRejection: status == 400 && decoded?.error != nil
+        )
     }
 }
 
