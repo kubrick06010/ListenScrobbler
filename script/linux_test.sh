@@ -18,9 +18,20 @@ docker run --rm -v "$ROOT":/src:ro -w /work "$IMAGE" bash -c '
   BIN=$(find .build -name "ListenScrobblerPackageTests.xctest" -type f | head -1)
   pass=0; fail=0
   for t in $(swift test --skip-build --list-tests 2>/dev/null); do
-    case="${t/\//.}"   # Module.Class/test -> Module.Class.test
-    if timeout 30 "$BIN" "$case" >/tmp/out 2>&1; then pass=$((pass+1)); else fail=$((fail+1)); echo "FAIL $t"; grep -E "error|failed" /tmp/out | head -5; fi
+    # About one test process in thirty never ends in this image, whatever the
+    # test does, so one that runs out of time gets a second chance.
+    status=0; timeout 20 "$BIN" "$t" >/tmp/out 2>&1 || status=$?
+    if [ "$status" -eq 124 ]; then
+      echo "timed out, trying again: $t"
+      status=0; timeout 20 "$BIN" "$t" >/tmp/out 2>&1 || status=$?
+    fi
+    # A name that matches nothing also succeeds, with no test executed.
+    if [ "$status" -eq 0 ] && grep -q "Executed 1 test" /tmp/out; then
+      pass=$((pass+1))
+    else
+      fail=$((fail+1)); echo "FAIL $t (exit $status)"; grep -E "error|failed" /tmp/out | head -5 || true
+    fi
   done
   echo "tests: $pass passed, $fail failed"
-  [ "$fail" -eq 0 ]
+  [ "$fail" -eq 0 ] && [ "$pass" -gt 0 ]
 '

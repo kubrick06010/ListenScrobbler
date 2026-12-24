@@ -40,8 +40,6 @@ scrobbler (working and verified); a full GUI requires a new UI layer.**
 ## Verification (2026-11-27, Docker `swift:6.1-jammy`, aarch64)
 
 - `swift build -c release` — OK. The package also builds on macOS with SwiftPM.
-- `script/linux_test.sh` — **86 tests passed, 0 failed** (existing ListenBrainz,
-  MusicBrainz, artwork, queue and normalization suites + new desktop tests).
 - End to end: `dbus-run-session` + `mpv` with `mpv-mpris` playing a 60 s tagged
   file, `listenscrobbler run --dry-run`, then `playerctl pause` for 8 s and
   `playerctl play`. The daemon announced now-playing immediately and emitted the
@@ -49,12 +47,34 @@ scrobbler (working and verified); a full GUI requires a new UI layer.**
 - Not verified: a real submission against api.listenbrainz.org (needs a user
   token), desktop sessions other than a bare D-Bus session, x86_64.
 
+Until 2026-12-24 `script/linux_test.sh` executed no test and still reported them
+as passed, so earlier results from it do not count.
+
+## Verification (2026-12-24, Docker `swift:6.1-jammy`, aarch64)
+
+- `script/linux_test.sh`: 125 tests passed, 0 failed.
+- End to end with `playerctl` 2.4.1, two `mpv` windows, and a local server in
+  place of ListenBrainz: login through a pipe, pause and resume, daemon
+  restarted in the middle of a track, server down, change of account, two
+  windows of the same player, and a player killed while another was paused.
+  Every listen arrived once and with the right account.
+- Not verified: the real ListenBrainz, the systemd unit, a desktop session,
+  x86_64.
+
 ## Runtime layout
 
 - Token: `~/.local/share/ListenScrobbler/Secrets/listenbrainz-token` (0600), or
   `LISTENBRAINZ_TOKEN` in the environment (wins over the file).
-- Queue: `~/.local/share/ListenScrobbler/scrobble-queue.json`.
-- Settings: `~/.config/listenscrobbler.plist` (Foundation `UserDefaults`).
+- Queue: `~/.local/share/ListenScrobbler/scrobble-queue.json` (0600, folder
+  0700). Every listen is written there before it is sent. `status` shows
+  pending listens, listens held for another account and listens that
+  ListenBrainz refused; none of them is deleted. A queue file that cannot be
+  read is kept as `scrobble-queue.unreadable-*.json`.
+- `last-listen.json` and `daemon.lock` in the same folder keep a restarted or
+  second daemon from counting a play twice.
+- `account.json` in the same folder has the user name of the stored token. With
+  `LISTENBRAINZ_TOKEN` the name is asked from ListenBrainz at each start, and
+  listens of a named account wait until it is known.
 - Logs: stdout → `journalctl --user -u listenscrobbler`.
 
 ## Try it
@@ -63,7 +83,7 @@ scrobbler (working and verified); a full GUI requires a new UI layer.**
 swift build -c release --product listenscrobbler      # on a Linux box with Swift 6
 sudo apt install playerctl                             # or dnf / pacman
 .build/release/listenscrobbler doctor
-.build/release/listenscrobbler login <ListenBrainz user token>
+.build/release/listenscrobbler login                   # asks for the ListenBrainz user token
 .build/release/listenscrobbler run                     # or install the systemd unit
 ```
 
@@ -72,8 +92,8 @@ sudo apt install playerctl                             # or dnf / pacman
 - On swift-corelibs-foundation, running many `URLProtocol`-stubbed
   `URLSession`s in one test process can hang; every test passes in isolation,
   so `script/linux_test.sh` runs each test in its own process.
-- A track repeated back to back (same player/artist/title) is not detected as
-  a new play.
+- A track repeated back to back is a new play only if the player reports its
+  position reaching the end and going back to the start.
 - UI strings are English only. `Resources/Localizable.xcstrings` is JSON and
   could be loaded at runtime for literal keys.
 - No GUI, charts, social, vaults or artwork display.

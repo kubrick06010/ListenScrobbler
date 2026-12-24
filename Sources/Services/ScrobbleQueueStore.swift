@@ -21,23 +21,34 @@ struct ScrobbleSubmissionJob: Identifiable, Codable, Hashable {
     let backend: ScrobbleBackend
     let track: Track
     let createdAt: Date
+    /// The ListenBrainz user who heard this, if known.
+    var owner: String?
     var attempts: Int
     var lastError: String?
+    /// Set when the service refused this listen for good. The job stays in the
+    /// queue with `lastError` as the reason, but is not sent again.
+    var rejectedAt: Date?
+
+    var isRejected: Bool { rejectedAt != nil }
 
     init(
         id: UUID = UUID(),
         backend: ScrobbleBackend,
         track: Track,
         createdAt: Date = .now,
+        owner: String? = nil,
         attempts: Int = 0,
-        lastError: String? = nil
+        lastError: String? = nil,
+        rejectedAt: Date? = nil
     ) {
         self.id = id
         self.backend = backend
         self.track = track
         self.createdAt = createdAt
+        self.owner = owner
         self.attempts = attempts
         self.lastError = lastError
+        self.rejectedAt = rejectedAt
     }
 
     var fingerprint: String {
@@ -56,14 +67,27 @@ extension ScrobbleSubmissionJob {
             backend: backend,
             track: sanitizedTrack,
             createdAt: createdAt,
+            owner: owner,
             attempts: attempts,
-            lastError: lastError
+            lastError: lastError,
+            rejectedAt: rejectedAt
         )
     }
 }
 
+/// Problems with the queue file that the user should know about.
+struct ScrobbleQueueStorageStatus: Equatable {
+    /// Files with queue entries this version could not read, which are never
+    /// submitted: untouched copies of the queue file, or the file itself while
+    /// it has not been possible to copy it.
+    var unreadableQueueFiles: [URL] = []
+    /// The last changes to the queue are not on disk.
+    var isSavingBlocked = false
+}
+
 protocol ScrobbleQueueStoring {
     var queueFileURL: URL { get }
+    var storageStatus: ScrobbleQueueStorageStatus { get }
     func load() -> [Track]
     func save(_ tracks: [Track])
     func loadJobs() -> [ScrobbleSubmissionJob]
@@ -71,6 +95,8 @@ protocol ScrobbleQueueStoring {
 }
 
 extension ScrobbleQueueStoring {
+    var storageStatus: ScrobbleQueueStorageStatus { ScrobbleQueueStorageStatus() }
+
     /// Updates only the typed artwork value for an existing job. This default
     /// implementation keeps lightweight test stores source-compatible while
     /// allowing queue surfaces to persist a newly resolved result.
@@ -82,8 +108,10 @@ extension ScrobbleQueueStoring {
                 backend: job.backend,
                 track: job.track.replacingArtworkResolution(resolution.automaticArtworkResolution),
                 createdAt: job.createdAt,
+                owner: job.owner,
                 attempts: job.attempts,
-                lastError: job.lastError
+                lastError: job.lastError,
+                rejectedAt: job.rejectedAt
             )
         }
         saveJobs(updatedJobs)
@@ -106,16 +134,39 @@ extension ScrobbleQueueStoring {
     }
 }
 
+/// One element of the queue file. Decoding never throws, so an entry that this
+/// version does not understand cannot take the rest of the queue with it.
+private struct QueueFileEntry: Decodable {
+    let job: ScrobbleSubmissionJob?
+
+    init(from decoder: Decoder) {
+        if let job = try? ScrobbleSubmissionJob(from: decoder) {
+            self.job = job
+        } else if let track = try? Track(from: decoder) {
+            job = ScrobbleSubmissionJob(backend: .compatibility, track: track)
+        } else {
+            job = nil
+        }
+    }
+}
+
 final class ScrobbleQueueStore: ScrobbleQueueStoring {
     let queueFileURL: URL
     private let legacyQueueFileURLs: [URL]
     private let fileManager: FileManager
+    /// The queue file holds something that has not been kept safe yet, so it
+    /// must not be overwritten.
+    private var needsRescue = false
+    private var isSavingBlocked = false
 
     init(fileManager: FileManager = .default, appSupportRoot: URL? = nil) {
         self.fileManager = fileManager
         let appSupport = appSupportRoot ?? fileManager.urls(for: .applicationSupportDirectory, in: .userDomainMask).first!
         let dir = appSupport.appendingPathComponent("ListenScrobbler", isDirectory: true)
         try? fileManager.createDirectory(at: dir, withIntermediateDirectories: true)
+        // Listening history is private. On Windows these bits only control the
+        // read-only flag; the profile folder's access list protects the file.
+        try? fileManager.setAttributes([.posixPermissions: 0o700], ofItemAtPath: dir.path)
         queueFileURL = dir.appendingPathComponent("scrobble-queue.json")
         legacyQueueFileURLs = [
             appSupport
@@ -129,6 +180,14 @@ final class ScrobbleQueueStore: ScrobbleQueueStoring {
                 .appendingPathComponent("scrobble-queue.json")
         ]
         migrateLegacyQueueIfNeeded()
+        restrictToOwner(queueFileURL)
+    }
+
+    var storageStatus: ScrobbleQueueStorageStatus {
+        ScrobbleQueueStorageStatus(
+            unreadableQueueFiles: unreadableQueueFiles + (needsRescue ? [queueFileURL] : []),
+            isSavingBlocked: isSavingBlocked
+        )
     }
 
     func load() -> [Track] {
@@ -139,22 +198,76 @@ final class ScrobbleQueueStore: ScrobbleQueueStoring {
 
     func save(_ tracks: [Track]) {
         let sanitizedTracks = tracks.map { $0.replacingArtworkResolution($0.persistableArtworkResolution) }
-        guard let data = try? JSONEncoder().encode(sanitizedTracks) else { return }
-        try? data.write(to: queueFileURL, options: .atomic)
+        write(sanitizedTracks)
     }
 
     func loadJobs() -> [ScrobbleSubmissionJob] {
-        guard let data = try? Data(contentsOf: queueFileURL) else { return [] }
-        if let jobs = try? JSONDecoder().decode([ScrobbleSubmissionJob].self, from: data) {
-            return jobs.map(\.persistableJob)
+        guard fileManager.fileExists(atPath: queueFileURL.path) else {
+            needsRescue = false
+            return []
         }
-        let legacyTracks = (try? JSONDecoder().decode([Track].self, from: data)) ?? []
-        return legacyTracks.map { ScrobbleSubmissionJob(backend: .compatibility, track: $0.replacingArtworkResolution($0.persistableArtworkResolution)) }
+        guard let data = try? Data(contentsOf: queueFileURL) else {
+            // Leave the file alone: the problem may be gone the next time. It
+            // is only moved out of the way if something has to be saved.
+            needsRescue = true
+            return []
+        }
+        let entries = data.isEmpty ? [] : try? JSONDecoder().decode([QueueFileEntry?].self, from: data)
+        let jobs = (entries ?? []).compactMap { $0?.job }
+        needsRescue = (entries == nil || jobs.count != entries?.count) && !keepUnreadableCopy(of: data)
+        return jobs.map(\.persistableJob)
     }
 
     func saveJobs(_ jobs: [ScrobbleSubmissionJob]) {
-        guard let data = try? JSONEncoder().encode(jobs.map(\.persistableJob)) else { return }
-        try? data.write(to: queueFileURL, options: .atomic)
+        write(jobs.map(\.persistableJob))
+    }
+
+    private func write<T: Encodable>(_ entries: [T]) {
+        do {
+            if needsRescue {
+                // Unlike copying, this also works for a file that cannot be read.
+                try fileManager.moveItem(at: queueFileURL, to: makeUnreadableFileURL())
+                needsRescue = false
+            }
+            try JSONEncoder().encode(entries).write(to: queueFileURL, options: .atomic)
+            restrictToOwner(queueFileURL)
+            isSavingBlocked = false
+        } catch {
+            isSavingBlocked = true
+        }
+    }
+
+    private func restrictToOwner(_ url: URL) {
+        try? fileManager.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
+    }
+
+    // MARK: - Unreadable queue files
+
+    private var unreadableFilePrefix: String {
+        queueFileURL.deletingPathExtension().lastPathComponent + ".unreadable-"
+    }
+
+    private var unreadableQueueFiles: [URL] {
+        let directory = queueFileURL.deletingLastPathComponent()
+        let names = (try? fileManager.contentsOfDirectory(atPath: directory.path)) ?? []
+        return names.filter { $0.hasPrefix(unreadableFilePrefix) }.sorted().map { directory.appendingPathComponent($0) }
+    }
+
+    private func makeUnreadableFileURL() -> URL {
+        queueFileURL.deletingLastPathComponent()
+            .appendingPathComponent("\(unreadableFilePrefix)\(Int(Date().timeIntervalSince1970))-\(UUID().uuidString.prefix(8)).json")
+    }
+
+    private func keepUnreadableCopy(of data: Data) -> Bool {
+        // The queue file is only rewritten when the queue changes, so the same
+        // content can be found several times.
+        if unreadableQueueFiles.contains(where: { (try? Data(contentsOf: $0)) == data }) {
+            return true
+        }
+        let url = makeUnreadableFileURL()
+        guard (try? data.write(to: url, options: .atomic)) != nil else { return false }
+        restrictToOwner(url)
+        return true
     }
 
     private func migrateLegacyQueueIfNeeded() {
