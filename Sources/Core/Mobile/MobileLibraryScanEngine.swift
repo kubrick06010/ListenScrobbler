@@ -9,6 +9,10 @@ public struct MobileLibraryScanSummary: Equatable {
     public var retryFailed: Int
     public var pending: Int
     public var baselineCreated: Bool
+    /// Plays ListenBrainz already had, for example from the Mac app.
+    public var alreadySubmitted: Int
+    /// Plays that were counted but not submitted because they have no date.
+    public var undatedPlays: Int
 
     public init(
         detected: Int = 0,
@@ -18,7 +22,9 @@ public struct MobileLibraryScanSummary: Equatable {
         retrySubmitted: Int = 0,
         retryFailed: Int = 0,
         pending: Int = 0,
-        baselineCreated: Bool = false
+        baselineCreated: Bool = false,
+        alreadySubmitted: Int = 0,
+        undatedPlays: Int = 0
     ) {
         self.detected = detected
         self.submitted = submitted
@@ -28,6 +34,8 @@ public struct MobileLibraryScanSummary: Equatable {
         self.retryFailed = retryFailed
         self.pending = pending
         self.baselineCreated = baselineCreated
+        self.alreadySubmitted = alreadySubmitted
+        self.undatedPlays = undatedPlays
     }
 
     public var message: String {
@@ -61,87 +69,224 @@ public struct MobileLibraryScanSummary: Equatable {
 
 public struct MobileLibraryScanResult: Equatable {
     public let summary: MobileLibraryScanSummary
-    public let snapshots: [String: MobileLibraryItemSnapshot]
-    public let pending: [MobilePendingScrobble]
     public let lastError: String?
-    public let shouldRefreshListens: Bool
+
+    public var shouldRefreshListens: Bool {
+        summary.submitted > 0 || summary.retrySubmitted > 0
+    }
 }
 
-public enum MobileLibraryScanEngine {
-    public static func scan(
-        previous: [String: MobileLibraryItemSnapshot],
+/// The account's most recent listens on ListenBrainz.
+public struct MobileSubmittedHistory: Equatable {
+    public let listens: [MobileListenSummary]
+    /// `listens` has no gaps after this moment.
+    public let completeSince: Date
+
+    public init(listens: [MobileListenSummary], completeSince: Date) {
+        self.listens = listens
+        self.completeSince = completeSince
+    }
+}
+
+/// Turns library changes into listens on ListenBrainz.
+///
+/// The app can be killed at any point, so every step is written down first:
+/// new plays join the queue, then the baseline moves past them, and only then
+/// is anything sent. A play leaves the queue once ListenBrainz has accepted it.
+/// If the app dies in between, the play is sent again with the same time and
+/// track, which `history` recognises and ListenBrainz itself ignores.
+public struct MobileLibraryScanEngine {
+    private let accountName: String
+    private let stateStore: MobileLibraryScanStateStoring
+    private let pendingStore: MobilePendingScrobbleStoring
+    private let history: (Date) async throws -> MobileSubmittedHistory
+    private let submit: (MobileScrobbleCandidate) async throws -> Void
+
+    /// - Parameter history: Returns the account's listens since a date. Nothing
+    ///   is submitted when it throws, because a play could be a duplicate.
+    public init(
+        accountName: String,
+        stateStore: MobileLibraryScanStateStoring,
+        pendingStore: MobilePendingScrobbleStoring,
+        history: @escaping (Date) async throws -> MobileSubmittedHistory,
+        submit: @escaping (MobileScrobbleCandidate) async throws -> Void
+    ) {
+        self.accountName = accountName
+        self.stateStore = stateStore
+        self.pendingStore = pendingStore
+        self.history = history
+        self.submit = submit
+    }
+
+    /// - Parameter readAt: When `current` was read from the library.
+    public func scan(
         current: [String: MobileLibraryItemSnapshot],
-        pending initialPending: [MobilePendingScrobble],
-        submit: (MobileScrobbleCandidate) async throws -> Void
-    ) async -> MobileLibraryScanResult {
-        guard !previous.isEmpty else {
+        readAt: Date
+    ) async throws -> MobileLibraryScanResult {
+        let pending = try pendingStore.load()
+
+        // Another account's baseline says nothing about which plays belong to
+        // this one, so a new account starts from here.
+        guard var state = try stateStore.load(),
+              state.accountName?.caseInsensitiveCompare(accountName) == .orderedSame else {
+            try stateStore.save(
+                MobileLibraryScanState(
+                    accountName: accountName,
+                    trackingSince: readAt,
+                    lastScanAt: readAt,
+                    snapshots: current
+                )
+            )
+            let ownPending = pending.filter { $0.belongs(to: accountName) }
             return MobileLibraryScanResult(
-                summary: MobileLibraryScanSummary(pending: initialPending.count, baselineCreated: true),
-                snapshots: current,
-                pending: initialPending,
-                lastError: nil,
-                shouldRefreshListens: false
+                summary: MobileLibraryScanSummary(pending: ownPending.count, baselineCreated: true),
+                lastError: nil
             )
         }
 
-        var snapshots = previous
-        var pending = initialPending
-        var lastError: String?
-        var summary = MobileLibraryScanSummary(retried: pending.count)
-
-        for item in initialPending {
-            do {
-                try await submit(item.candidate)
-                summary.retrySubmitted += 1
-                pending = MobilePendingScrobbleQueue.removing(item, from: pending)
-            } catch {
-                summary.retryFailed += 1
-                lastError = error.localizedDescription
-                pending = MobilePendingScrobbleQueue.upsertFailure(
-                    libraryItemID: item.libraryItemID,
-                    candidate: item.candidate,
-                    errorMessage: error.localizedDescription,
-                    into: pending
-                )
-            }
+        let changes = MobileLibraryScrobbleDiffer.changes(since: state, current: current)
+        let detected = changes.deltas
+            .map { MobilePendingScrobble(libraryItemID: $0.id, candidate: $0.candidate, accountName: accountName) }
+            .filter { item in !pending.contains { $0.id == item.id } }
+        if !detected.isEmpty {
+            try pendingStore.save(pending + detected)
         }
 
-        let candidates = MobileLibraryScrobbleDiffer.candidates(previous: snapshots, current: current)
-            .filter { entry in
-                let id = MobilePendingScrobble.makeID(libraryItemID: entry.id, candidate: entry.candidate)
-                return !pending.contains(where: { $0.id == id })
+        state.snapshots = changes.snapshots
+        state.lastScanAt = readAt
+        do {
+            try stateStore.save(state)
+        } catch {
+            // The next scan will find the same plays again.
+            if !detected.isEmpty {
+                try? pendingStore.save(pending)
             }
-
-        summary.detected = candidates.count
-        for entry in candidates {
-            do {
-                try await submit(entry.candidate)
-                summary.submitted += 1
-                snapshots[entry.id] = current[entry.id]
-            } catch {
-                summary.failed += 1
-                lastError = error.localizedDescription
-                pending = MobilePendingScrobbleQueue.upsertFailure(
-                    libraryItemID: entry.id,
-                    candidate: entry.candidate,
-                    errorMessage: error.localizedDescription,
-                    into: pending
-                )
-                snapshots[entry.id] = current[entry.id]
-            }
+            throw error
         }
 
-        for (id, snapshot) in current where snapshots[id] == nil {
-            snapshots[id] = snapshot
-        }
-
-        summary.pending = pending.count
-        return MobileLibraryScanResult(
-            summary: summary,
-            snapshots: snapshots,
-            pending: pending,
-            lastError: lastError,
-            shouldRefreshListens: summary.submitted > 0 || summary.retrySubmitted > 0
+        return try await submitPending(
+            detectedIDs: Set(detected.map(\.id)),
+            undatedPlays: changes.undatedPlays
         )
+    }
+
+    /// Submits what earlier scans could not, without reading the library.
+    public func retryPending() async throws -> MobileLibraryScanResult {
+        try await submitPending(detectedIDs: [], undatedPlays: 0)
+    }
+
+    private func submitPending(
+        detectedIDs: Set<String>,
+        undatedPlays: Int
+    ) async throws -> MobileLibraryScanResult {
+        var queue = try pendingStore.load()
+        // Items that failed before go last, so one that ListenBrainz refuses
+        // every time cannot hold up the others.
+        let items = queue
+            .filter { $0.belongs(to: accountName) }
+            .sorted { ($0.attempts, $0.createdAt, $0.id) < ($1.attempts, $1.createdAt, $1.id) }
+        var submittedIDs: Set<String> = []
+        var alreadySubmittedIDs: Set<String> = []
+
+        func result(lastError: String?) -> MobileLibraryScanResult {
+            let retriedIDs = Set(items.map(\.id)).subtracting(detectedIDs)
+            let doneIDs = submittedIDs.union(alreadySubmittedIDs)
+            return MobileLibraryScanResult(
+                summary: MobileLibraryScanSummary(
+                    detected: detectedIDs.count,
+                    submitted: submittedIDs.intersection(detectedIDs).count,
+                    failed: detectedIDs.subtracting(doneIDs).count,
+                    retried: retriedIDs.count,
+                    retrySubmitted: submittedIDs.intersection(retriedIDs).count,
+                    retryFailed: retriedIDs.subtracting(doneIDs).count,
+                    pending: items.count - doneIDs.count,
+                    alreadySubmitted: alreadySubmittedIDs.count,
+                    undatedPlays: undatedPlays
+                ),
+                lastError: lastError
+            )
+        }
+
+        guard let earliest = items.map(\.candidate.possibleStart.lowerBound).min() else {
+            return result(lastError: nil)
+        }
+        let known: MobileSubmittedHistory
+        do {
+            known = try await history(earliest)
+        } catch {
+            return result(lastError: error.localizedDescription)
+        }
+
+        var lastError: String?
+        for item in items {
+            if known.contains(item.candidate) {
+                alreadySubmittedIDs.insert(item.id)
+                queue.removeAll { $0.id == item.id }
+                try pendingStore.save(queue)
+                continue
+            }
+
+            do {
+                guard item.candidate.possibleStart.lowerBound >= known.completeSince else {
+                    throw MobileListeningError.historyUnavailable
+                }
+                try await submit(item.candidate)
+                submittedIDs.insert(item.id)
+                queue.removeAll { $0.id == item.id }
+                try pendingStore.save(queue)
+            } catch {
+                guard let index = queue.firstIndex(where: { $0.id == item.id }) else {
+                    // Submitted, but the queue could not be saved.
+                    throw error
+                }
+                lastError = error.localizedDescription
+                queue[index].recordFailure(error.localizedDescription)
+                try pendingStore.save(queue)
+                if Self.affectsEveryItem(error) { break }
+            }
+        }
+        return result(lastError: lastError)
+    }
+
+    /// Whether trying the next item is pointless: no connection, no usable
+    /// token, or a server that is down or asks us to slow down.
+    private static func affectsEveryItem(_ error: Error) -> Bool {
+        switch error {
+        case is CancellationError, is URLError, MobileListeningError.listenBrainzDisconnected:
+            return true
+        case ListenBrainzError.missingToken, ListenBrainzError.invalidToken,
+             ListenBrainzError.rateLimited, ListenBrainzError.transport:
+            return true
+        case let ListenBrainzError.api(message):
+            return message.contains("HTTP 5")
+        default:
+            return false
+        }
+    }
+}
+
+extension MobileScrobbleCandidate {
+    /// Every moment at which this play can have started, with a minute to spare
+    /// for pauses and clock differences. Apple does not document whether the
+    /// library dates a play at its end or its start, so both are covered.
+    var possibleStart: ClosedRange<Date> {
+        listenedAt.addingTimeInterval(-max(0, duration) - 60)...listenedAt.addingTimeInterval(60)
+    }
+}
+
+extension MobileSubmittedHistory {
+    func contains(_ candidate: MobileScrobbleCandidate) -> Bool {
+        listens.contains { listen in
+            guard let listenedAt = listen.listenedAt else { return false }
+            return candidate.possibleStart.contains(listenedAt)
+                && Self.normalized(listen.trackName) == Self.normalized(candidate.title)
+                && Self.normalized(listen.artistName) == Self.normalized(candidate.artist)
+        }
+    }
+
+    private static func normalized(_ value: String) -> String {
+        value
+            .folding(options: [.caseInsensitive, .diacriticInsensitive, .widthInsensitive], locale: nil)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
     }
 }

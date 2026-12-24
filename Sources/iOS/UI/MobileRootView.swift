@@ -1,11 +1,14 @@
 import ListenScrobblerCore
+import Network
 import SwiftUI
 import WidgetKit
 
 struct MobileRootView: View {
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @EnvironmentObject private var listeningStore: MobileListeningStore
+    @EnvironmentObject private var musicLibraryScanner: MusicLibraryScrobbleScanner
     @EnvironmentObject private var appIntentRouter: MobileAppIntentRouter
+    @Environment(\.scenePhase) private var scenePhase
     @AppStorage("onboarding.openMusic.completed") private var didCompleteOpenMusicOnboarding = false
     @State private var selectedTab: MobileTab = .home
     @State private var manualScrobbleDraft: MobileManualScrobbleDraft?
@@ -20,9 +23,33 @@ struct MobileRootView: View {
             }
         }
         .task {
+            musicLibraryScanner.migrateLegacyData(accountName: listeningStore.configuredUsername)
             await listeningStore.refresh()
             WidgetCenter.shared.reloadAllTimelines()
             presentOnboardingIfNeeded()
+            await musicLibraryScanner.retryPending(using: listeningStore)
+            if listeningStore.recommendedRecordings.isEmpty {
+                // The discovery widget has nothing else to show.
+                await listeningStore.refreshRecommendations()
+                WidgetCenter.shared.reloadAllTimelines()
+            }
+        }
+        .task {
+            var wasOffline = false
+            for await path in NWPathMonitor() {
+                if path.status == .satisfied {
+                    if wasOffline {
+                        await recover()
+                    }
+                    wasOffline = false
+                } else {
+                    wasOffline = true
+                }
+            }
+        }
+        .onChange(of: scenePhase) { oldPhase, newPhase in
+            guard newPhase == .active, oldPhase != .active else { return }
+            Task { await recover() }
         }
         .sheet(item: $manualScrobbleDraft) { draft in
             MobileManualScrobbleView(draft: draft)
@@ -34,7 +61,8 @@ struct MobileRootView: View {
                 isOpenMusicOnboardingPresented = false
             }
         }
-        .onReceive(appIntentRouter.$pendingRoute.compactMap { $0 }) { route in
+        .onChange(of: appIntentRouter.pendingRoute, initial: true) { _, route in
+            guard let route else { return }
             handle(route)
         }
     }
@@ -114,6 +142,15 @@ struct MobileRootView: View {
                 isOpenMusicOnboardingPresented = true
             }
         }
+    }
+
+    /// Repeats what failed while the connection was away.
+    private func recover() async {
+        if listeningStore.connectionIssue != nil {
+            await listeningStore.refresh()
+            WidgetCenter.shared.reloadAllTimelines()
+        }
+        await musicLibraryScanner.retryPending(using: listeningStore)
     }
 
     private func presentOnboardingIfNeeded() {
