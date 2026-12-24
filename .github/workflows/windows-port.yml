@@ -51,3 +51,10 @@ jobs:
           "--- stdout"; Get-Content out.txt
           "--- stderr"; Get-Content err.txt
           if (-not (Select-String -Path out.txt -Pattern '^(Stopped|Playing|Paused)' -Quiet)) { exit 1 }
+
+      - name: End-to-end test with a simulated player and server
+        shell: powershell
+        timeout-minutes: 6
+        run: |
+          $bin = Join-Path (swift build -c release --show-bin-path) 'listenscrobbler.exe'
+          & .\script\windows_e2e.ps1 $bin
