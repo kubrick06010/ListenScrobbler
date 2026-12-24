@@ -170,7 +170,7 @@ final class ListenBrainzServiceTests: XCTestCase {
         await XCTAssertThrowsErrorAsync(try await service.submitListen(.preview)) { error in
             XCTAssertEqual(
                 error as? ListenBrainzError,
-                .transport(message: "Could not connect through the configured proxy.")
+                .transport(message: AppLocalization.string("Could not connect through the configured proxy."))
             )
         }
     }

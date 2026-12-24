@@ -135,7 +135,7 @@ Payload shape:
         "additional_info": {
           "media_player": "Spotify",
           "submission_client": "ListenScrobbler",
-          "submission_client_version": "1.1.7"
+          "submission_client_version": "1.2.0"
         }
       }
     }

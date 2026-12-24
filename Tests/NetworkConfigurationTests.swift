@@ -23,7 +23,7 @@ final class NetworkConfigurationTests: XCTestCase {
                 XCTFail("A request left through an incomplete proxy")
             } catch {
                 XCTAssertEqual((error as? URLError)?.code, .cannotConnectToHost)
-                XCTAssertEqual(error.localizedDescription, "No requests are sent until the proxy has a host and port.")
+                XCTAssertEqual(error.localizedDescription, AppLocalization.string("No requests are sent until the proxy has a host and port."))
             }
         }
     }
@@ -46,7 +46,7 @@ final class NetworkConfigurationTests: XCTestCase {
         } catch {
             XCTAssertEqual(
                 error as? ListenBrainzError,
-                .transport(message: "No requests are sent until the proxy has a host and port.")
+                .transport(message: AppLocalization.string("No requests are sent until the proxy has a host and port."))
             )
         }
     }

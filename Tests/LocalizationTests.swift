@@ -529,8 +529,8 @@ final class LocalizationTests: XCTestCase {
 
     func testJapaneseAndSimplifiedChineseHaveNoUnreviewedSourceEquivalentText() throws {
         let reviewedEquivalents: [String: Set<String>] = [
-            "ja": ["%@", "%lld", "ListenBrainz", "ListenScrobbler", "Wikipedia"],
-            "zh-Hans": ["ListenBrainz", "ListenScrobbler"]
+            "ja": ["%@", "%@ - %@", "%@ · %@", "%lld", "ListenBrainz", "ListenScrobbler", "OK", "OS: %@", "Wikipedia"],
+            "zh-Hans": ["%@", "%@ - %@", "%@ · %@", "%lld", "App", "ListenBrainz", "ListenScrobbler"]
         ]
         let strings = try stringCatalogEntries()
 

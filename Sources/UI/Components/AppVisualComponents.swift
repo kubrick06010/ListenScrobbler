@@ -72,7 +72,7 @@ struct AppBackdrop: View {
         // Use a scalable text-based mark here instead of the 18x18 menu bar bitmap.
         // The tray asset is intentionally tiny; blowing it up for the app backdrop
         // creates visible pixelation on large windows.
-        Text("as")
+        Text(verbatim: "as")
             .font(.custom("Avenir Next Heavy", size: width * 0.68))
             .italic()
             .tracking(-width * 0.035)

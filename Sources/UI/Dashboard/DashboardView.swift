@@ -627,6 +627,19 @@ struct DashboardView: View {
         return fragments
     }
 
+    /// MusicBrainz artist types are fixed English words. Unknown ones are left
+    /// out rather than shown in English inside a translated sentence.
+    private func localizedArtistType(_ type: String?) -> String? {
+        switch type?.lowercased() {
+        case "group": return AppLocalization.string("group")
+        case "person": return AppLocalization.string("person")
+        case "orchestra": return AppLocalization.string("orchestra")
+        case "choir": return AppLocalization.string("choir")
+        case "character": return AppLocalization.string("character")
+        default: return nil
+        }
+    }
+
     private var artistSummaryText: String {
         if let summary = scrobbleService.currentOpenEntityDetails?.artistSummaryForPreferredAppLanguage {
             return summary
@@ -639,13 +652,13 @@ struct DashboardView: View {
         if let details = scrobbleService.currentOpenEntityDetails {
             var fragments: [String] = []
             if let profile = scrobbleService.currentOpenEnrichment?.artistProfile {
-                let type = profile.type?.nilIfBlank ?? details.type?.nilIfBlank
+                let type = localizedArtistType(profile.type?.nilIfBlank ?? details.type?.nilIfBlank)
                 var leading = AppLocalization.localizedStringWithFormat(
                     AppLocalization.string("%@ is indexed in ListenBrainz"),
                     details.artistName
                 )
                 if let type {
-                    leading += AppLocalization.localizedStringWithFormat(AppLocalization.string(" as %@"), type.lowercased())
+                    leading += AppLocalization.localizedStringWithFormat(AppLocalization.string(" as %@"), type)
                 }
                 if let beginYear = profile.beginYear {
                     leading += AppLocalization.localizedStringWithFormat(AppLocalization.string(" formed in %lld"), Int64(beginYear))
@@ -655,11 +668,11 @@ struct DashboardView: View {
                     fragments.append(AppLocalization.localizedStringWithFormat(AppLocalization.string("Area: %@."), area))
                 }
             } else {
-                if let type = details.type?.nilIfBlank {
+                if let type = localizedArtistType(details.type?.nilIfBlank) {
                     fragments.append(AppLocalization.localizedStringWithFormat(
                         AppLocalization.string("%@ is indexed in MusicBrainz as %@."),
                         details.artistName,
-                        type.lowercased()
+                        type
                     ))
                 } else {
                     fragments.append(AppLocalization.localizedStringWithFormat(

@@ -70,6 +70,8 @@ In `~/Library/Application Support/ListenScrobbler/`:
 | `Secrets/listenbrainz-token` | Your ListenBrainz token, readable only by your macOS user account |
 | `Secrets/proxy-password` | Your proxy password, if you set one, with the same protection |
 | `scrobble-queue.json` | Listens waiting to be submitted |
+| `scrobble-queue.unreadable-*.json` | A copy of a queue that could not be read completely |
+| `counted-listens.json` | The last 20 counted listens, so that a restart does not count one twice |
 | `Vault/` | Shared music and obsessions, with your notes |
 | `accounts.json` | Accounts of the older music service, if you ever had one |
 

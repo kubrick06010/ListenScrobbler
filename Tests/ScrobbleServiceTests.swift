@@ -1468,6 +1468,36 @@ final class ScrobbleServiceTests: XCTestCase {
     }
 
     @MainActor
+    func testRepliesForThePreviousAccountAreIgnoredAfterDisconnecting() async {
+        let service = makeQueueService(
+            api: signedOutAPI(),
+            listenBrainz: configuredListenBrainzService(
+                urlSession: makeMetadataSession(slow: ["/followers": 0.3, "/pins": 0.3, "/playlists": 0.3, "/recommendation": 0.3])
+            ),
+            queueStore: InMemoryQueueStore(), sleepLatch: SleepLatch()
+        )
+        let pages = [
+            Task { await service.refreshListenBrainzSocial() },
+            Task { await service.refreshListenBrainzPins() },
+            Task { await service.refreshListenBrainzPlaylists() },
+            Task { await service.refreshListenBrainzRecommendations() }
+        ]
+        try? await Task.sleep(nanoseconds: 100_000_000)
+
+        service.disconnectListenBrainz()
+        func statuses() -> [String] {
+            [service.listenBrainzSocialStatus, service.listenBrainzPinsStatus,
+             service.listenBrainzPlaylistsStatus, service.listenBrainzRecommendationsStatus]
+        }
+        let afterDisconnecting = statuses()
+        for page in pages { await page.value }
+
+        XCTAssertEqual(statuses(), afterDisconnecting)
+        XCTAssertTrue(service.listenBrainzFollowers.isEmpty)
+        XCTAssertTrue(service.listenBrainzPinnedHistory.isEmpty)
+    }
+
+    @MainActor
     func testLeavingAPageIsNotReportedAsAFailure() async {
         let service = makeQueueService(
             api: signedOutAPI(),

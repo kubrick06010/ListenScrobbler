@@ -261,14 +261,14 @@ final class VaultStoreTests: XCTestCase {
         store.add(store.makeEntry(artist: "Broadcast", track: "Corporeal", album: nil, note: nil))
 
         XCTAssertEqual(store.entries.map(\.track), ["Corporeal"])
-        XCTAssertNotEqual(store.status, "Captured obsession.")
+        XCTAssertNotEqual(store.status, AppLocalization.string("Captured obsession."))
         try setPermissions(0o600, at: url)
         XCTAssertEqual(ObsessionVaultStore(username: "ana", files: files).entries.map(\.track), ["The Rip"])
 
         // Once the file can be opened again, both sides are kept.
         store.add(store.makeEntry(artist: "Low", track: "Lullaby", album: nil, note: nil))
         XCTAssertEqual(Set(store.entries.map(\.track)), ["The Rip", "Corporeal", "Lullaby"])
-        XCTAssertEqual(store.status, "Captured obsession.")
+        XCTAssertEqual(store.status, AppLocalization.string("Captured obsession."))
         XCTAssertEqual(ObsessionVaultStore(username: "ana", files: files).entries.count, 3)
     }
 
@@ -283,7 +283,7 @@ final class VaultStoreTests: XCTestCase {
         let store = ObsessionVaultStore(username: "ana", files: files)
         store.add(store.makeEntry(artist: "Broadcast", track: "Corporeal", album: nil, note: nil))
 
-        XCTAssertNotEqual(store.status, "Captured obsession.")
+        XCTAssertNotEqual(store.status, AppLocalization.string("Captured obsession."))
         XCTAssertEqual(try Data(contentsOf: directory.appendingPathComponent("obsessions.json")), damaged)
     }
 
@@ -296,11 +296,11 @@ final class VaultStoreTests: XCTestCase {
         defer { try? setPermissions(0o700, at: directory) }
 
         store.add(sharedTrack("Two", in: store))
-        XCTAssertTrue(store.status.hasPrefix("Not saved"), store.status)
+        XCTAssertTrue(store.status.hasPrefix(AppLocalization.string("Not saved: \("")")), store.status)
 
         try setPermissions(0o700, at: directory)
         store.add(sharedTrack("Three", in: store))
-        XCTAssertEqual(store.status, "Archived share.")
+        XCTAssertEqual(store.status, AppLocalization.string("Archived share."))
         XCTAssertEqual(SharedMusicVaultStore(username: "ana", files: files).entries.count, 3)
     }
 
@@ -454,7 +454,7 @@ final class VaultStoreTests: XCTestCase {
 
         try store.importBundle(from: url)
         XCTAssertEqual(store.entries, [mine])
-        XCTAssertEqual(store.status, "Imported 0 entries; 1 were already in the vault.")
+        XCTAssertEqual(store.status, AppLocalization.string("Imported \(0) entries; \(1) were already in the vault."))
 
         // A friend's note about the same track on the same day, with a reused id.
         var theirs = mine

@@ -665,22 +665,27 @@ final class ScrobbleService: ObservableObject {
             async let followers = listenBrainz.fetchFollowers(username: username)
             async let following = listenBrainz.fetchFollowing(username: username)
             async let similarUsers = listenBrainz.fetchSimilarUsers(username: username, count: 12)
-            listenBrainzFollowers = try await followers.sorted {
+            let loaded = try await (followers: followers, following: following, similarUsers: similarUsers)
+            guard isCurrentListenBrainzUser(username) else { return }
+            listenBrainzFollowers = loaded.followers.sorted {
                 $0.localizedCaseInsensitiveCompare($1) == .orderedAscending
             }
-            listenBrainzFollowing = try await following.sorted {
+            listenBrainzFollowing = loaded.following.sorted {
                 $0.localizedCaseInsensitiveCompare($1) == .orderedAscending
             }
-            listenBrainzSimilarUsers = try await similarUsers
+            listenBrainzSimilarUsers = loaded.similarUsers
             let neighbors = Array(Set(listenBrainzFollowing + listenBrainzFollowers)).sorted {
                 $0.localizedCaseInsensitiveCompare($1) == .orderedAscending
             }
-            listenBrainzSocialListens = try await listenBrainz.fetchSocialListenActivity(
+            let socialListens = try await listenBrainz.fetchSocialListenActivity(
                 usernames: neighbors,
                 countPerUser: 3
             )
+            guard isCurrentListenBrainzUser(username) else { return }
+            listenBrainzSocialListens = socialListens
             listenBrainzSocialStatus = AppLocalization.string("Loaded \(listenBrainzFollowers.count) followers, \(listenBrainzFollowing.count) following, \(listenBrainzSimilarUsers.count) similar users, and \(listenBrainzSocialListens.count) neighbor listens")
         } catch {
+            guard isCurrentListenBrainzUser(username) else { return }
             guard !isCancellation(error) else {
                 listenBrainzSocialStatus = previousStatus
                 return
@@ -716,12 +721,16 @@ final class ScrobbleService: ObservableObject {
         let previousStatus = listenBrainzCompatibilityStatus
         listenBrainzCompatibilityStatus = AppLocalization.string("Comparing \(sourceUser) and \(resolvedTarget)...")
         do {
-            listenBrainzCompatibility = try await listenBrainz.fetchCompatibility(
+            let compatibility = try await listenBrainz.fetchCompatibility(
                 sourceUsername: sourceUser,
                 targetUsername: resolvedTarget
             )
+            guard isCurrentListenBrainzUser(sourceUser),
+                  listenBrainzCompatibilityTarget == resolvedTarget else { return }
+            listenBrainzCompatibility = compatibility
             listenBrainzCompatibilityStatus = AppLocalization.string("Loaded compatibility with \(resolvedTarget)")
         } catch {
+            guard isCurrentListenBrainzUser(sourceUser), listenBrainzCompatibilityTarget == resolvedTarget else { return }
             guard !isCancellation(error) else {
                 listenBrainzCompatibilityStatus = previousStatus
                 return
@@ -907,12 +916,15 @@ final class ScrobbleService: ObservableObject {
         let previousStatus = listenBrainzRecommendationsStatus
         listenBrainzRecommendationsStatus = AppLocalization.string("Loading recommendations...")
         do {
-            listenBrainzRecommendations = try await listenBrainz.fetchRecommendedRecordings(
+            let recommendations = try await listenBrainz.fetchRecommendedRecordings(
                 username: username,
                 count: 24
             )
+            guard isCurrentListenBrainzUser(username) else { return }
+            listenBrainzRecommendations = recommendations
             listenBrainzRecommendationsStatus = AppLocalization.string("Loaded \(listenBrainzRecommendations.count) recommendations")
         } catch {
+            guard isCurrentListenBrainzUser(username) else { return }
             guard !isCancellation(error) else {
                 listenBrainzRecommendationsStatus = previousStatus
                 return
@@ -937,8 +949,11 @@ final class ScrobbleService: ObservableObject {
         var failures: [String] = []
 
         do {
-            listenBrainzCurrentPin = try await listenBrainz.fetchCurrentPin(username: username)
+            let loaded = try await listenBrainz.fetchCurrentPin(username: username)
+            guard isCurrentListenBrainzUser(username) else { return }
+            listenBrainzCurrentPin = loaded
         } catch {
+            guard isCurrentListenBrainzUser(username) else { return }
             guard !isCancellation(error) else {
                 listenBrainzPinsStatus = previousStatus
                 return
@@ -949,8 +964,11 @@ final class ScrobbleService: ObservableObject {
         }
 
         do {
-            listenBrainzPinnedHistory = try await listenBrainz.fetchPins(username: username, count: 12)
+            let loaded = try await listenBrainz.fetchPins(username: username, count: 12)
+            guard isCurrentListenBrainzUser(username) else { return }
+            listenBrainzPinnedHistory = loaded
         } catch {
+            guard isCurrentListenBrainzUser(username) else { return }
             guard !isCancellation(error) else {
                 listenBrainzPinsStatus = previousStatus
                 return
@@ -961,8 +979,11 @@ final class ScrobbleService: ObservableObject {
         }
 
         do {
-            listenBrainzFollowingPins = try await listenBrainz.fetchFollowingPins(username: username, count: 12)
+            let loaded = try await listenBrainz.fetchFollowingPins(username: username, count: 12)
+            guard isCurrentListenBrainzUser(username) else { return }
+            listenBrainzFollowingPins = loaded
         } catch {
+            guard isCurrentListenBrainzUser(username) else { return }
             guard !isCancellation(error) else {
                 listenBrainzPinsStatus = previousStatus
                 return
@@ -993,10 +1014,13 @@ final class ScrobbleService: ObservableObject {
         do {
             async let own = listenBrainz.fetchPlaylists(username: username, count: 16)
             async let recommended = listenBrainz.fetchRecommendationPlaylists(username: username, count: 16)
-            listenBrainzPlaylists = try await own
-            listenBrainzRecommendationPlaylists = try await recommended
+            let loaded = try await (own: own, recommended: recommended)
+            guard isCurrentListenBrainzUser(username) else { return }
+            listenBrainzPlaylists = loaded.own
+            listenBrainzRecommendationPlaylists = loaded.recommended
             listenBrainzPlaylistsStatus = AppLocalization.string("Loaded \(listenBrainzPlaylists.count) playlists")
         } catch {
+            guard isCurrentListenBrainzUser(username) else { return }
             guard !isCancellation(error) else {
                 listenBrainzPlaylistsStatus = previousStatus
                 return
@@ -4275,6 +4299,12 @@ final class ScrobbleService: ObservableObject {
 
     /// Whether the request was stopped by the app itself, for example because
     /// the user left the page, which is not a failure to report.
+    /// False when the account changed while a request was on its way: its
+    /// answer belongs to somebody else.
+    private func isCurrentListenBrainzUser(_ username: String) -> Bool {
+        listenBrainzEnabled && listenBrainzUsername?.caseInsensitiveCompare(username) == .orderedSame
+    }
+
     private func isCancellation(_ error: Error) -> Bool {
         Task.isCancelled || error is CancellationError || (error as? URLError)?.code == .cancelled
     }
