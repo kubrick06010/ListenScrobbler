@@ -189,13 +189,18 @@ enum MoodPaletteEngine {
 actor ArtworkColorSampler {
     private let context = CIContext(options: [.workingColorSpace: NSNull()])
     private let areaAverage = CIFilter.areaAverage()
+    private let sessionProvider: @Sendable () -> URLSession
     private var cache: [URL: NSColor] = [:]
+
+    init(sessionProvider: @escaping @Sendable () -> URLSession = { ProxyAwareURLSessionCache.shared.currentSession() }) {
+        self.sessionProvider = sessionProvider
+    }
 
     func dominantColor(for url: URL) async -> NSColor? {
         if let cached = cache[url] {
             return cached
         }
-        guard let (data, _) = try? await URLSession.shared.data(from: url),
+        guard let (data, _) = try? await sessionProvider().data(from: url),
               let image = NSImage(data: data),
               let tiff = image.tiffRepresentation,
               let ciImage = CIImage(data: tiff) else {

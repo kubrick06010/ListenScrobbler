@@ -1,0 +1,43 @@
+{
+  "payload": {
+    "count": 3,
+    "listens": [
+      {
+        "inserted_at": 1771414107,
+        "listened_at": 1771414109,
+        "recording_msid": "msid-top-level",
+        "user_name": "tester",
+        "track_metadata": {
+          "additional_info": { "submission_client": "ListenScrobbler" },
+          "artist_name": "Artist",
+          "track_name": "Matched by ListenBrainz",
+          "mbid_mapping": {
+            "artist_mbids": ["mapped-artist", "mapped-guest"],
+            "artists": [{ "artist_credit_name": "Artist", "artist_mbid": "mapped-artist", "join_phrase": "" }],
+            "caa_id": 32916450708,
+            "caa_release_mbid": "mapped-release",
+            "recording_mbid": "mapped-recording",
+            "release_mbid": "mapped-release"
+          }
+        }
+      },
+      {
+        "listened_at": 1771413706,
+        "track_metadata": {
+          "additional_info": { "recording_mbid": "sent-recording", "recording_msid": "msid-additional-info" },
+          "artist_name": "Artist",
+          "track_name": "Older shape with its own identifiers",
+          "mbid_mapping": { "artist_mbids": ["mapped-artist"], "recording_mbid": "mapped-recording" }
+        }
+      },
+      {
+        "listened_at": 1771413000,
+        "track_metadata": {
+          "additional_info": {},
+          "artist_name": "Artist",
+          "track_name": "Without a match"
+        }
+      }
+    ]
+  }
+}

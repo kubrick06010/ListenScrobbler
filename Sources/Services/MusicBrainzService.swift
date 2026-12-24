@@ -503,12 +503,22 @@ final class MusicBrainzService {
         async let artistResult = optionalResult { try await searchArtist(name: artist) }
         async let releaseResult = searchReleaseResult(release: release, artist: artist)
 
-        let broadRecording = try? await recordingResult.get()
-        let resolvedArtist = try? await artistResult.get()
-        let resolvedRelease = try? await releaseResult.get()
+        let recordingSearch = await recordingResult
+        let artistSearch = await artistResult
+        let releaseSearch = await releaseResult
+        let broadRecording = try? recordingSearch.get()
+        let resolvedArtist = try? artistSearch.get()
+        let resolvedRelease = try? releaseSearch.get()
         // Partial data is for failed endpoints. A cancelled lookup belongs to a
         // skipped track, and its remains must not be shown for the next one.
         try Task.checkCancellation()
+        // With every search failed there is nothing partial to show, and an
+        // empty result would pass for a successful lookup.
+        if case let .failure(error) = artistSearch,
+           track == nil || recordingSearch.isFailure,
+           release == nil || releaseSearch.isFailure {
+            throw error
+        }
         let resolvedRecording = coherentRecording(broadRecording, requestedArtist: artist, resolvedArtist: resolvedArtist)
         let selectedRelease = bestRelease(
             from: resolvedRecording?.releases,
@@ -933,19 +943,11 @@ final class MusicBrainzService {
         return try JSONDecoder().decode(T.self, from: data)
     }
 
-    static func userAgent(version: String?) -> String {
-        "ListenScrobbler/\(version?.nilIfBlank ?? "dev") ( https://github.com/listenscrobbler )"
-    }
-
-    private static let installedUserAgent = userAgent(
-        version: Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String
-    )
-
     /// Sends every request of this service. Only the MusicBrainz web service is
     /// rate limited; artwork, Wikidata and Wikipedia have their own hosts.
     private func get(_ url: URL) async throws -> (Data, HTTPURLResponse) {
         var request = URLRequest(url: url)
-        request.setValue(Self.installedUserAgent, forHTTPHeaderField: "User-Agent")
+        request.setValue(AppUserAgent.installed, forHTTPHeaderField: "User-Agent")
         request.setValue("application/json", forHTTPHeaderField: "Accept")
 
         let isRateLimited = url.host == baseURL.host
@@ -1068,10 +1070,10 @@ final class MusicBrainzService {
         guard let resource, let url = URL(string: resource),
               url.host?.hasSuffix("wikipedia.org") == true else { return nil }
         let languageCode = url.host?.split(separator: ".").first.map(String.init)
-        let title = url.pathComponents.drop { $0 != "wiki" }.dropFirst().joined(separator: " ")
-            .removingPercentEncoding?.replacingOccurrences(of: "_", with: " ")
+        let title = url.pathComponents.drop { $0 != "wiki" }.dropFirst().joined(separator: "/")
+            .replacingOccurrences(of: "_", with: " ")
         guard let languageCode, !languageCode.isEmpty,
-              let title, !title.isEmpty else { return nil }
+              !title.isEmpty else { return nil }
         return (languageCode, title)
     }
 
@@ -1091,7 +1093,8 @@ final class MusicBrainzService {
         guard let title = title?.nilIfBlank,
               let languageCode = languageCode?.nilIfBlank else { return nil }
         var allowed = CharacterSet.urlPathAllowed
-        allowed.remove(charactersIn: "#?")
+        // The title is one path segment here, so "AC/DC" needs its slash escaped.
+        allowed.remove(charactersIn: "#?/")
         guard let encoded = title.addingPercentEncoding(withAllowedCharacters: allowed),
               let url = URL(string: "https://\(languageCode).wikipedia.org/api/rest_v1/page/summary/\(encoded)") else {
             return nil
@@ -1720,5 +1723,12 @@ private extension Array where Element == String {
     func uniqued() -> [String] {
         var seen = Set<String>()
         return filter { seen.insert($0.lowercased()).inserted }
+    }
+}
+
+private extension Result {
+    var isFailure: Bool {
+        if case .failure = self { return true }
+        return false
     }
 }
