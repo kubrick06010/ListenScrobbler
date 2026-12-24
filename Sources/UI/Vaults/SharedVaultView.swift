@@ -164,7 +164,7 @@ struct SharedVaultView: View {
                     LazyVStack(spacing: 10) {
                         ForEach(filteredEntries) { entry in
                             SharedTimelineRow(entry: entry, isSelected: selectedEntryID == entry.id)
-                                .onTapGesture { selectedEntryID = entry.id }
+                                .rowButton(isSelected: selectedEntryID == entry.id) { selectedEntryID = entry.id }
                         }
                     }
                 }

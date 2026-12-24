@@ -200,7 +200,7 @@ struct ObsessionsVaultView: View {
                     LazyVStack(spacing: 10) {
                         ForEach(filteredEntries) { entry in
                             ObsessionTimelineRow(entry: entry, isSelected: selectedEntryID == entry.id)
-                                .onTapGesture { selectedEntryID = entry.id }
+                                .rowButton(isSelected: selectedEntryID == entry.id) { selectedEntryID = entry.id }
                         }
                     }
                 }

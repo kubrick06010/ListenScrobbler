@@ -49,6 +49,7 @@ struct SharedTimelineRow: View {
                     .foregroundStyle(tint)
             }
             .frame(width: 52, height: 52)
+            .accessibilityHidden(true)
 
             VStack(alignment: .leading, spacing: 4) {
                 HStack(spacing: 6) {
@@ -133,6 +134,7 @@ struct ObsessionTimelineRow: View {
                     .foregroundStyle(.purple)
             }
             .frame(width: 52, height: 52)
+            .accessibilityHidden(true)
 
             VStack(alignment: .leading, spacing: 4) {
                 HStack(spacing: 6) {

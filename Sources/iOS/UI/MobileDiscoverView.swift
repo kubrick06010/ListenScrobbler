@@ -234,6 +234,7 @@ private struct MobileDiscoverSearchView: View {
                 } label: {
                     Image(systemName: "magnifyingglass")
                 }
+                .accessibilityLabel("Search")
                 .disabled(query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || listeningStore.isSearching)
             }
         }
@@ -339,6 +340,7 @@ private struct MobileDiscoverRadioView: View {
                                 .foregroundStyle(.secondary)
                         }
                         .padding(.vertical, 4)
+                        .accessibilityElement(children: .combine)
                     }
                 }
             }
@@ -395,6 +397,8 @@ private struct MobileRadioQueueRow: View {
             Text(item.score, format: .number.precision(.fractionLength(2)))
                 .font(.caption.monospacedDigit())
                 .foregroundStyle(.secondary)
+                // Read aloud, a bare "0.83" after the album says nothing.
+                .accessibilityHidden(true)
         }
         .padding(.vertical, 4)
     }
@@ -482,6 +486,7 @@ private struct MobileSocialMetric: View {
                 .foregroundStyle(.secondary)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
+        .accessibilityElement(children: .combine)
     }
 }
 

@@ -84,6 +84,19 @@ struct AppBackdrop: View {
     }
 }
 
+extension View {
+    /// Makes a row or card open something. It is a real button, so VoiceOver and
+    /// the keyboard reach it, which a tap gesture does not allow.
+    func rowButton(isSelected: Bool = false, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            multilineTextAlignment(.leading)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityAddTraits(isSelected ? .isSelected : [])
+    }
+}
+
 struct CachedAsyncImage<Content: View, Placeholder: View>: View {
     let url: URL
     let content: (Image) -> Content

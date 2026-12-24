@@ -45,6 +45,7 @@ struct DashboardView: View {
                             if metrics.isCompact {
                                 VStack(alignment: .leading, spacing: metrics.cardSpacing) {
                                     dashboardArt(dashboardTrackImageURL, size: metrics.trackArtSize)
+                                        .accessibilityHidden(true)
                                         .onTapGesture {
                                             openDetailForCurrentTrack(nowPlaying)
                                         }
@@ -53,6 +54,7 @@ struct DashboardView: View {
                             } else {
                                 HStack(alignment: .top, spacing: metrics.cardSpacing) {
                                     dashboardArt(dashboardTrackImageURL, size: metrics.trackArtSize)
+                                        .accessibilityHidden(true)
                                         .onTapGesture {
                                             openDetailForCurrentTrack(nowPlaying)
                                         }
@@ -268,8 +270,7 @@ struct DashboardView: View {
             Text(scrobbleService.currentTrackDetails?.name ?? nowPlaying.title)
                 .font(.custom("Avenir Next Demi Bold", size: metrics.titleFont))
                 .lineLimit(metrics.isNarrow ? 4 : 3)
-                .contentShape(Rectangle())
-                .onTapGesture {
+                .rowButton {
                     openDetailForCurrentTrack(nowPlaying)
                 }
                 .simultaneousGesture(

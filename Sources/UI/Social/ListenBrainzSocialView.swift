@@ -498,6 +498,7 @@ struct ListenBrainzSocialView: View {
             }
             .frame(width: 34, height: 34)
             .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+            .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 3) {
                 Text(activity.listen.trackName)
                     .font(.custom("Avenir Next Demi Bold", size: 13))
@@ -519,8 +520,7 @@ struct ListenBrainzSocialView: View {
         }
         .padding(10)
         .background(Color.white.opacity(0.03), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-        .contentShape(Rectangle())
-        .onTapGesture {
+        .rowButton {
             onOpenRecommendation(
                 ListenBrainzRecommendedRecording(
                     id: activity.listen.recordingMBID ?? activity.listen.id,

@@ -627,6 +627,7 @@ private struct MobileListenBrainzSetupGuide: View {
 struct MobileOpenMusicOnboardingView: View {
     let complete: () -> Void
     @Environment(\.openURL) private var openURL
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var selectedPage = 0
 
     var body: some View {
@@ -722,6 +723,7 @@ struct MobileOpenMusicOnboardingView: View {
                             HStack(spacing: 12) {
                                 Image(systemName: action.symbolName)
                                     .frame(width: 24, height: 24)
+                                    .accessibilityHidden(true)
                                 VStack(alignment: .leading, spacing: 2) {
                                     Text(action.title)
                                         .font(.subheadline.weight(.semibold))
@@ -733,6 +735,7 @@ struct MobileOpenMusicOnboardingView: View {
                                 Image(systemName: "arrow.up.right")
                                     .font(.caption.weight(.semibold))
                                     .foregroundStyle(.secondary)
+                                    .accessibilityHidden(true)
                             }
                             .padding(12)
                             .background(.background.opacity(0.72), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
@@ -757,7 +760,7 @@ struct MobileOpenMusicOnboardingView: View {
 
             Button {
                 if selectedPage < 2 {
-                    withAnimation(.snappy) {
+                    withAnimation(reduceMotion ? nil : .snappy) {
                         selectedPage += 1
                     }
                 } else {

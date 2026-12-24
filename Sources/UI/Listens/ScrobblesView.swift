@@ -102,6 +102,7 @@ struct ListenActionRow: View {
         HStack(spacing: 10) {
             HStack(spacing: 10) {
                 scrobbleArtwork(effectiveArtworkResolution?.url, nowPlaying: nowPlaying)
+                    .accessibilityHidden(true)
                 VStack(alignment: .leading, spacing: 2) {
                     Text(title)
                         .font(.custom("Avenir Next Medium", size: 13))
@@ -118,8 +119,7 @@ struct ListenActionRow: View {
                     }
                 }
             }
-            .contentShape(Rectangle())
-            .onTapGesture(perform: onOpen)
+            .rowButton(action: onOpen)
 
             Spacer(minLength: 10)
 

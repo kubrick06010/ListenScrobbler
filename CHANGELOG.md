@@ -1,5 +1,16 @@
 # Changelog
 
+## Unreleased
+
+### Changed
+
+- Charts, listens, social, and vault rows on the Mac can be opened with VoiceOver
+  and the keyboard, not only with the pointer.
+- VoiceOver skips decorative artwork and stays inside an open detail panel.
+- The iOS Discover screen names its search button and reads each figure with its
+  label.
+- Reduce Motion also applies to the separation graph and the iOS introduction.
+
 ## 1.2.0 - 2026-12-24
 
 ### Added
