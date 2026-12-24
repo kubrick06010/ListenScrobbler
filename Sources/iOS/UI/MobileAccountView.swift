@@ -182,7 +182,7 @@ struct MobileAccountView: View {
             }
 
             Section("Mobile Scope") {
-                Text("Music library scanning compares local play counts with a saved baseline. The first scan does not submit old history; later scans submit detected new plays to ListenBrainz. Failed submissions stay pending for the next scan.")
+                Text("Music library scanning compares local play counts with a saved baseline. The first scan does not submit old history; later scans submit detected new plays to ListenBrainz. Listens that could not be sent stay pending and are sent automatically later.")
                     .font(.footnote)
                     .foregroundStyle(.secondary)
             }
@@ -240,6 +240,7 @@ struct MobileAccountView: View {
                 WidgetCenter.shared.reloadAllTimelines()
             }
             .environmentObject(musicLibraryScanner)
+            .environmentObject(listeningStore)
         }
         .sheet(item: $diagnosticsSnapshot) { snapshot in
             MobileDiagnosticsView(snapshot: snapshot)
@@ -475,17 +476,33 @@ private struct MobileScrobbleExportView: View {
 private struct MobilePendingQueueView: View {
     @Environment(\.dismiss) private var dismiss
     @EnvironmentObject private var musicLibraryScanner: MusicLibraryScrobbleScanner
+    @EnvironmentObject private var listeningStore: MobileListeningStore
     let accountName: String
     let didClear: () -> Void
     @State private var isClearConfirmationPresented = false
 
     private var canClear: Bool {
-        musicLibraryScanner.pendingScrobbles.contains { $0.belongs(to: accountName) }
+        musicLibraryScanner.pendingScrobbles.contains { $0.belongs(to: accountName) } || hasUnownedListens
+    }
+
+    private var hasUnownedListens: Bool {
+        musicLibraryScanner.pendingScrobbles.contains { $0.accountName == nil }
     }
 
     var body: some View {
         NavigationStack {
             List {
+                if hasUnownedListens, case .connected = listeningStore.connectionState {
+                    Section {
+                        Button("Send to ListenBrainz") {
+                            Task { await musicLibraryScanner.claimUnownedListens(for: accountName, using: listeningStore) }
+                        }
+                        .disabled(musicLibraryScanner.isScanning)
+                    } footer: {
+                        Text("Some listens were saved without their account. They will be sent as \(accountName).")
+                    }
+                }
+
                 ForEach(musicLibraryScanner.pendingScrobbles) { item in
                     MobilePendingScrobbleRow(item: item, isForConnectedAccount: item.belongs(to: accountName))
                 }

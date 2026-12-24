@@ -282,10 +282,25 @@ final class MobileLibraryScanEngineTests: XCTestCase {
         XCTAssertEqual(result.lastError, TestSubmitError.offline.localizedDescription)
     }
 
-    func testAPlayOlderThanTheReturnedHistoryStaysPending() async throws {
+    func testAPlayOlderThanTheReturnedHistoryIsLookedUpByItsTime() async throws {
+        givenBaseline()
+        pendingStore.items = [pending("Sent", listenedAt: 2_000), pending("Old", listenedAt: 3_000), pending("Recent", listenedAt: 5_000)]
+        listenBrainz.completeSince = at(4_000)
+        listenBrainz.olderHistory = [listen("Sent", at: 2_000)]
+
+        let result = try await engine().retryPending()
+
+        XCTAssertEqual(Set(listenBrainz.submitted.map(\.title)), ["Old", "Recent"])
+        XCTAssertEqual(listenBrainz.periods.count, 2)
+        XCTAssertEqual(result.summary.alreadySubmitted, 1)
+        XCTAssertTrue(pendingStore.items.isEmpty)
+    }
+
+    func testAPlayThatCannotBeLookedUpStaysPending() async throws {
         givenBaseline()
         pendingStore.items = [pending("Old", listenedAt: 3_000), pending("Recent", listenedAt: 5_000)]
         listenBrainz.completeSince = at(4_000)
+        listenBrainz.periodError = MobileListeningError.historyUnavailable
 
         _ = try await engine().retryPending()
 
@@ -359,6 +374,7 @@ final class MobileLibraryScanEngineTests: XCTestCase {
             stateStore: stateStore,
             pendingStore: pendingStore,
             history: { [listenBrainz] _ in try listenBrainz!.fetchHistory() },
+            historyDuring: { [listenBrainz] in try listenBrainz!.fetchHistory(during: $0) },
             submit: { [listenBrainz] in try listenBrainz!.submit($0) }
         )
     }
@@ -430,6 +446,9 @@ private final class FakeListenBrainz {
     var history: [MobileListenSummary] = []
     var completeSince = Date.distantPast
     var historyError: Error?
+    var olderHistory: [MobileListenSummary] = []
+    var periodError: Error?
+    private(set) var periods: [ClosedRange<Date>] = []
     var submitError: ((MobileScrobbleCandidate) -> Error?)?
     var onSubmit: (() -> Void)?
     private(set) var attempted: [String] = []
@@ -438,6 +457,15 @@ private final class FakeListenBrainz {
     func fetchHistory() throws -> MobileSubmittedHistory {
         if let historyError { throw historyError }
         return MobileSubmittedHistory(listens: history, completeSince: completeSince)
+    }
+
+    func fetchHistory(during period: ClosedRange<Date>) throws -> MobileSubmittedHistory {
+        periods.append(period)
+        if let periodError { throw periodError }
+        return MobileSubmittedHistory(
+            listens: olderHistory.filter { $0.listenedAt.map(period.contains) ?? false },
+            completeSince: period.lowerBound
+        )
     }
 
     func submit(_ candidate: MobileScrobbleCandidate) throws {

@@ -100,21 +100,26 @@ public struct MobileLibraryScanEngine {
     private let stateStore: MobileLibraryScanStateStoring
     private let pendingStore: MobilePendingScrobbleStoring
     private let history: (Date) async throws -> MobileSubmittedHistory
+    private let historyDuring: (ClosedRange<Date>) async throws -> MobileSubmittedHistory
     private let submit: (MobileScrobbleCandidate) async throws -> Void
 
     /// - Parameter history: Returns the account's listens since a date. Nothing
     ///   is submitted when it throws, because a play could be a duplicate.
+    /// - Parameter historyDuring: Returns the account's listens in a period, for
+    ///   plays older than what `history` could return.
     public init(
         accountName: String,
         stateStore: MobileLibraryScanStateStoring,
         pendingStore: MobilePendingScrobbleStoring,
         history: @escaping (Date) async throws -> MobileSubmittedHistory,
+        historyDuring: @escaping (ClosedRange<Date>) async throws -> MobileSubmittedHistory,
         submit: @escaping (MobileScrobbleCandidate) async throws -> Void
     ) {
         self.accountName = accountName
         self.stateStore = stateStore
         self.pendingStore = pendingStore
         self.history = history
+        self.historyDuring = historyDuring
         self.submit = submit
     }
 
@@ -219,19 +224,22 @@ public struct MobileLibraryScanEngine {
 
         var lastError: String?
         for item in items {
-            if known.contains(item.candidate) {
-                alreadySubmittedIDs.insert(item.id)
-                queue.removeAll { $0.id == item.id }
-                try pendingStore.save(queue)
-                continue
-            }
-
             do {
-                guard item.candidate.possibleStart.lowerBound >= known.completeSince else {
-                    throw MobileListeningError.historyUnavailable
+                let period = item.candidate.possibleStart
+                var isKnown = known.contains(item.candidate)
+                if !isKnown, period.lowerBound < known.completeSince {
+                    let older = try await historyDuring(period)
+                    isKnown = older.contains(item.candidate)
+                    guard isKnown || period.lowerBound >= older.completeSince else {
+                        throw MobileListeningError.historyUnavailable
+                    }
                 }
-                try await submit(item.candidate)
-                submittedIDs.insert(item.id)
+                if isKnown {
+                    alreadySubmittedIDs.insert(item.id)
+                } else {
+                    try await submit(item.candidate)
+                    submittedIDs.insert(item.id)
+                }
                 queue.removeAll { $0.id == item.id }
                 try pendingStore.save(queue)
             } catch {

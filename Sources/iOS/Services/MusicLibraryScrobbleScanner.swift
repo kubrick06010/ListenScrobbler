@@ -42,6 +42,10 @@ final class MusicLibraryScrobbleScanner: ObservableObject {
     private let lastScanAtKey = "ios.music-library-scrobbler.last-scan-at"
     private let logger = Logger(subsystem: "org.listenscrobbler.app.ios", category: "music-library-scanner")
 
+    /// The account whose old data could not be moved yet, for example because
+    /// the disk is full. A new baseline must not replace the old one.
+    private var unfinishedMigration: (() throws -> Void)?
+
     init(defaults: UserDefaults = .standard) {
         self.defaults = defaults
         self.stateStore = MobileLibraryScanStateStore(defaults: defaults)
@@ -56,10 +60,14 @@ final class MusicLibraryScrobbleScanner: ObservableObject {
     /// configured now. Call it at launch, before the user can switch accounts.
     func migrateLegacyData(accountName: String) {
         let accountName = accountName.isEmpty ? nil : accountName
-        do {
+        let migration = { [pendingStore, stateStore] in
             try pendingStore.migrateLegacyData(accountName: accountName)
             try stateStore.migrateLegacyData(accountName: accountName)
+        }
+        do {
+            try migration()
         } catch {
+            unfinishedMigration = migration
             logger.error("Music library data migration failed: \(error.localizedDescription, privacy: .private)")
         }
         refreshPendingScrobbles()
@@ -82,6 +90,14 @@ final class MusicLibraryScrobbleScanner: ObservableObject {
         guard status == .authorized else {
             logger.warning("Music library scan blocked by authorization status \(String(describing: status), privacy: .public)")
             lastError = AppLocalization.string("Allow Media & Apple Music access in Settings to scan local plays.")
+            return
+        }
+
+        do {
+            try unfinishedMigration?()
+            unfinishedMigration = nil
+        } catch {
+            fail(error, listeningStore: listeningStore)
             return
         }
 
@@ -123,6 +139,7 @@ final class MusicLibraryScrobbleScanner: ObservableObject {
             stateStore: stateStore,
             pendingStore: pendingStore,
             history: { try await listeningStore.submittedHistory(since: $0, for: accountName) },
+            historyDuring: { try await listeningStore.submittedHistory(during: $0, for: accountName) },
             submit: { try await listeningStore.submitScrobble($0, for: accountName) }
         )
     }
@@ -166,12 +183,29 @@ final class MusicLibraryScrobbleScanner: ObservableObject {
         lastScanAt = nil
     }
 
-    /// Deletes the unsent listens of one account; others keep theirs.
+    /// Gives the listens of an unknown account to this one and sends them.
+    func claimUnownedListens(for accountName: String, using listeningStore: MobileListeningStore) async {
+        guard !isScanning, case .connected(accountName) = listeningStore.connectionState else { return }
+        do {
+            var queue = try pendingStore.load()
+            for index in queue.indices where queue[index].accountName == nil {
+                queue[index].accountName = accountName
+            }
+            try pendingStore.save(queue)
+        } catch {
+            lastError = error.localizedDescription
+            return
+        }
+        await retryPending(using: listeningStore)
+    }
+
+    /// Deletes the unsent listens of one account and those whose account is
+    /// unknown; other accounts keep theirs.
     func clearPendingRetries(accountName: String) {
         guard !isScanning else { return }
         logger.info("Music library pending retry queue cleared")
         do {
-            try pendingStore.save(pendingStore.load().filter { !$0.belongs(to: accountName) })
+            try pendingStore.save(pendingStore.load().filter { !$0.belongs(to: accountName) && $0.accountName != nil })
             lastError = nil
         } catch {
             lastError = error.localizedDescription

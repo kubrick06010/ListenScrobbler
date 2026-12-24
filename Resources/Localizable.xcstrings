@@ -35093,76 +35093,6 @@
         }
       }
     },
-    "Music library scanning compares local play counts with a saved baseline. The first scan does not submit old history; later scans submit detected new plays to ListenBrainz. Failed submissions stay pending for the next scan.": {
-      "localizations": {
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "El análisis de la biblioteca compara los recuentos locales con una referencia inicial guardada. El primer análisis no envía el historial antiguo; los siguientes envían a ListenBrainz las reproducciones nuevas detectadas. Los envíos fallidos quedan pendientes para el siguiente análisis."
-          }
-        },
-        "de": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Beim Scannen der Musikmediathek werden die lokalen Wiedergabezahlen mit einem gespeicherten Referenzstand verglichen. Der erste Scan übermittelt keinen alten Verlauf; spätere Scans übermitteln neu erkannte Wiedergaben an ListenBrainz. Fehlgeschlagene Übermittlungen bleiben bis zum nächsten Scan ausstehend."
-          }
-        },
-        "fr": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "L'analyse de la bibliothèque musicale compare le nombre de lectures locales à une référence enregistrée. La première analyse n'envoie pas l'ancien historique ; les suivantes envoient à ListenBrainz les nouvelles lectures détectées. Les envois échoués restent en attente jusqu'à la prochaine analyse."
-          }
-        },
-        "it": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "La scansione della libreria musicale confronta i conteggi delle riproduzioni locali con un riferimento salvato. La prima scansione non invia la vecchia cronologia; quelle successive inviano a ListenBrainz le nuove riproduzioni rilevate. Gli invii non riusciti restano in sospeso fino alla scansione successiva."
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "ミュージックライブラリのスキャンでは、デバイス上の再生回数を保存済みの基準と比較します。初回のスキャンでは過去の履歴は送信されず、2回目以降のスキャンで検出された新しい再生がListenBrainzに送信されます。送信に失敗した再生は、次回のスキャンまで保留されます。"
-          }
-        },
-        "pl": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Skanowanie biblioteki muzycznej porównuje lokalne liczniki odtworzeń z zapisanym punktem odniesienia. Pierwsze skanowanie nie wysyła starej historii; kolejne wysyłają wykryte nowe odtworzenia do ListenBrainz. Nieudane wysyłki czekają na następne skanowanie."
-          }
-        },
-        "pt": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "A análise da biblioteca de música compara as contagens de reprodução locais com uma referência guardada. A primeira análise não envia o histórico antigo; as seguintes enviam para o ListenBrainz as novas reproduções detetadas. Os envios falhados ficam pendentes até à análise seguinte."
-          }
-        },
-        "ru": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "При сканировании медиатеки локальные счётчики воспроизведений сравниваются с сохранённой точкой отсчёта. Первое сканирование не отправляет старую историю; следующие отправляют обнаруженные новые воспроизведения в ListenBrainz. Неудачные отправки ждут следующего сканирования."
-          }
-        },
-        "sv": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Skanningen jämför lokala uppspelningsantal med ett sparat utgångsläge. Den första skanningen skickar inte gammal historik. Senare skanningar skickar nya uppspelningar till ListenBrainz. Misslyckade överföringar ligger kvar till nästa skanning."
-          }
-        },
-        "tr": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Müzik kütüphanesi taraması, yerel çalma sayılarını kayıtlı bir başlangıç referansıyla karşılaştırır. İlk tarama eski geçmişi göndermez; sonraki taramalar algılanan yeni çalmaları ListenBrainz'e gönderir. Başarısız gönderimler bir sonraki taramaya kadar beklemede kalır."
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "音乐资料库扫描会将本地播放次数与已保存的基线进行比较。首次扫描不会提交旧的历史记录；之后的扫描会将检测到的新播放提交到 ListenBrainz。提交失败的记录会保留到下次扫描。"
-          }
-        }
-      }
-    },
     "Music library scanning is enabled.": {
       "localizations": {
         "es": {
@@ -70183,7 +70113,7 @@
         "es": {
           "stringUnit": {
             "state": "translated",
-            "value": "Solo notificaciones de %@"
+            "value": "Solo notificaciones de %@ (acceso de Automatización denegado en Ajustes del Sistema)"
           }
         },
         "de": {
@@ -73753,7 +73683,7 @@
         "es": {
           "stringUnit": {
             "state": "translated",
-            "value": "iOS solo guarda la fecha de la última reproducción de una canción. Las repeticiones anteriores desde el último escaneo no se envían, porque habría que inventar su hora."
+            "value": "iOS solo guarda la fecha de la última reproducción de una canción. Las repeticiones anteriores desde el último análisis no se envían, porque habría que inventar su hora."
           }
         },
         "de": {
@@ -73823,7 +73753,7 @@
         "es": {
           "stringUnit": {
             "state": "translated",
-            "value": "¿Restablecer el punto de partida del escaneo?"
+            "value": "¿Restablecer la referencia inicial del análisis?"
           }
         },
         "de": {
@@ -73893,7 +73823,7 @@
         "es": {
           "stringUnit": {
             "state": "translated",
-            "value": "Las reproducciones desde el último escaneo no se enviarán. Las escuchas pendientes de envío se conservan."
+            "value": "Las reproducciones desde el último análisis no se enviarán. Las escuchas pendientes de envío se conservan."
           }
         },
         "de": {
@@ -75284,6 +75214,146 @@
           "stringUnit": {
             "state": "translated",
             "value": "角色"
+          }
+        }
+      }
+    },
+    "Music library scanning compares local play counts with a saved baseline. The first scan does not submit old history; later scans submit detected new plays to ListenBrainz. Listens that could not be sent stay pending and are sent automatically later.": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "El análisis de la biblioteca compara los recuentos locales con una referencia inicial guardada. El primer análisis no envía el historial antiguo; los siguientes envían a ListenBrainz las reproducciones nuevas detectadas. Las escuchas que no se pudieron enviar quedan pendientes y se envían automáticamente más tarde."
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Beim Scannen der Musikmediathek werden die lokalen Wiedergabezahlen mit einem gespeicherten Referenzstand verglichen. Der erste Scan übermittelt keinen alten Verlauf; spätere Scans übermitteln neu erkannte Wiedergaben an ListenBrainz. Nicht übermittelte Hörvorgänge bleiben ausstehend und werden später automatisch gesendet."
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "L'analyse de la bibliothèque musicale compare le nombre de lectures locales à une référence enregistrée. La première analyse n'envoie pas l'ancien historique ; les suivantes envoient à ListenBrainz les nouvelles lectures détectées. Les écoutes qui n'ont pas pu être envoyées restent en attente et sont envoyées automatiquement plus tard."
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "La scansione della libreria musicale confronta i conteggi delle riproduzioni locali con un riferimento salvato. La prima scansione non invia la vecchia cronologia; quelle successive inviano a ListenBrainz le nuove riproduzioni rilevate. Gli ascolti che non è stato possibile inviare restano in sospeso e vengono inviati automaticamente più tardi."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ミュージックライブラリのスキャンでは、デバイス上の再生回数を保存済みの基準と比較します。初回のスキャンでは過去の履歴は送信されず、2回目以降のスキャンで検出された新しい再生がListenBrainzに送信されます。送信できなかった再生記録は保留され、後で自動的に送信されます。"
+          }
+        },
+        "pl": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Skanowanie biblioteki muzycznej porównuje lokalne liczniki odtworzeń z zapisanym punktem odniesienia. Pierwsze skanowanie nie wysyła starej historii; kolejne wysyłają wykryte nowe odtworzenia do ListenBrainz. Odsłuchania, których nie udało się wysłać, czekają i są wysyłane automatycznie później."
+          }
+        },
+        "pt": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "A análise da biblioteca de música compara as contagens de reprodução locais com uma referência guardada. A primeira análise não envia o histórico antigo; as seguintes enviam para o ListenBrainz as novas reproduções detetadas. As audições que não puderam ser enviadas ficam pendentes e são enviadas automaticamente mais tarde."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "При сканировании медиатеки локальные счётчики воспроизведений сравниваются с сохранённой точкой отсчёта. Первое сканирование не отправляет старую историю; следующие отправляют обнаруженные новые воспроизведения в ListenBrainz. Прослушивания, которые не удалось отправить, ждут и позже отправляются автоматически."
+          }
+        },
+        "sv": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Skanningen jämför lokala uppspelningsantal med ett sparat utgångsläge. Den första skanningen skickar inte gammal historik. Senare skanningar skickar nya uppspelningar till ListenBrainz. Lyssningar som inte kunde skickas ligger kvar och skickas automatiskt senare."
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Müzik kütüphanesi taraması, yerel çalma sayılarını kayıtlı bir başlangıç referansıyla karşılaştırır. İlk tarama eski geçmişi göndermez; sonraki taramalar algılanan yeni çalmaları ListenBrainz'e gönderir. Gönderilemeyen dinlemeler beklemede kalır ve daha sonra otomatik olarak gönderilir."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "音乐资料库扫描会将本地播放次数与已保存的基线进行比较。首次扫描不会提交旧的历史记录；之后的扫描会将检测到的新播放提交到 ListenBrainz。未能发送的收听记录会保留，稍后自动发送。"
+          }
+        }
+      }
+    },
+    "Some listens were saved without their account. They will be sent as %@.": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Algunas escuchas se guardaron sin su cuenta. Se enviarán como %@."
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Einige Hörvorgänge wurden ohne ihr Konto gespeichert. Sie werden als %@ gesendet."
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Certaines écoutes ont été enregistrées sans leur compte. Elles seront envoyées en tant que %@."
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Alcuni ascolti sono stati salvati senza il loro account. Verranno inviati come %@."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "アカウント情報なしで保存された再生記録があります。%@として送信されます。"
+          }
+        },
+        "pl": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Niektóre odsłuchania zapisano bez konta. Zostaną wysłane jako %@."
+          }
+        },
+        "pt": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Algumas audições foram guardadas sem a respetiva conta. Serão enviadas como %@."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Некоторые прослушивания сохранены без аккаунта. Они будут отправлены от имени %@."
+          }
+        },
+        "sv": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Vissa lyssningar sparades utan sitt konto. De skickas som %@."
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Bazı dinlemeler hesabı olmadan kaydedildi. %@ olarak gönderilecekler."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "部分收听记录保存时没有账户信息，将以 %@ 的身份发送。"
           }
         }
       }

@@ -7,7 +7,7 @@ public struct MobilePendingScrobble: Codable, Equatable, Identifiable {
     public let candidate: MobileScrobbleCandidate
     /// The ListenBrainz account that was connected when the play was found.
     /// `nil` when that is unknown; such an item is kept but never submitted.
-    public let accountName: String?
+    public var accountName: String?
     public var attempts: Int
     public var lastError: String?
     public var createdAt: Date

@@ -657,6 +657,19 @@ final class ListenBrainzService {
     }
 
     func fetchRecentListens(username: String, count: Int = 25) async throws -> [ListenBrainzListen] {
+        try await fetchListens(username: username, count: count, period: [])
+    }
+
+    /// The listens that started within `period`, newest first.
+    func fetchListens(username: String, during period: ClosedRange<Date>, count: Int) async throws -> [ListenBrainzListen] {
+        // ListenBrainz leaves out both limits themselves.
+        try await fetchListens(username: username, count: count, period: [
+            URLQueryItem(name: "min_ts", value: "\(Int(period.lowerBound.timeIntervalSince1970.rounded(.down)) - 1)"),
+            URLQueryItem(name: "max_ts", value: "\(Int(period.upperBound.timeIntervalSince1970.rounded(.up)) + 1)")
+        ])
+    }
+
+    private func fetchListens(username: String, count: Int, period: [URLQueryItem]) async throws -> [ListenBrainzListen] {
         var components = URLComponents(
             url: settings.baseURL
                 .appendingPathComponent("1/user")
@@ -664,7 +677,7 @@ final class ListenBrainzService {
                 .appendingPathComponent("listens"),
             resolvingAgainstBaseURL: false
         )
-        components?.queryItems = [URLQueryItem(name: "count", value: "\(count)")]
+        components?.queryItems = [URLQueryItem(name: "count", value: "\(count)")] + period
         guard let url = components?.url else { throw ListenBrainzError.invalidResponse }
         let response: ListenBrainzListensResponse = try await getJSON(url: url, allowNoContent: true)
         return (response.payload?.listens ?? []).map { listen in

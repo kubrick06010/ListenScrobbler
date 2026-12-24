@@ -8,6 +8,7 @@ protocol MobileListenBrainzClient {
     func validate() async throws -> ListenBrainzValidation
     func validate(token: String, baseURL: URL) async throws -> ListenBrainzValidation
     func fetchRecentListens(username: String, count: Int) async throws -> [ListenBrainzListen]
+    func fetchListens(username: String, during period: ClosedRange<Date>, count: Int) async throws -> [ListenBrainzListen]
     func fetchCurrentPin(username: String) async throws -> ListenBrainzPinnedRecording?
     func deleteListen(listenedAt: Date, recordingMsid: String) async throws
     func loveRecording(recordingMbid: String) async throws
@@ -1235,6 +1236,21 @@ public final class MobileListeningStore: ObservableObject {
         let recent = try await fetch(count: 100)
         // 1000 is the most ListenBrainz returns at once.
         return recent.completeSince <= date ? recent : try await fetch(count: 1000)
+    }
+
+    /// The account's listens that started within `period`, for a play older than
+    /// what `submittedHistory(since:for:)` returns.
+    public func submittedHistory(during period: ClosedRange<Date>, for account: String) async throws -> MobileSubmittedHistory {
+        guard case let .connected(username) = connectionState,
+              account.caseInsensitiveCompare(username) == .orderedSame else {
+            throw MobileListeningError.listenBrainzDisconnected
+        }
+        let count = 1000
+        let listens = try await listenBrainz.fetchListens(username: username, during: period, count: count)
+        return MobileSubmittedHistory(
+            listens: listens.map(MobileListenSummary.init(listen:)),
+            completeSince: listens.count < count ? period.lowerBound : .distantFuture
+        )
     }
 
     public var radioSeeds: [MobileRadioSeed] {

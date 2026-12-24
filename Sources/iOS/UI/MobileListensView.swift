@@ -9,7 +9,9 @@ struct MobileListensView: View {
     @State private var actionError: String?
 
     var body: some View {
-        List {
+        // Asks the Keychain, so once for the whole list and not for each row.
+        let hasToken = listeningStore.hasStoredToken
+        return List {
             if listeningStore.recentListens.isEmpty {
                 ContentUnavailableView(
                     "No listens loaded",
@@ -45,7 +47,7 @@ struct MobileListensView: View {
                             Label("Love", systemImage: "heart.fill")
                         }
                         .tint(.pink)
-                        .disabled(!canSendFeedback(listen))
+                        .disabled(!canSendFeedback(listen, hasToken: hasToken))
 
                         Button {
                             perform { await listeningStore.unloveListen(listen) }
@@ -53,7 +55,7 @@ struct MobileListensView: View {
                             Label("Unlove", systemImage: "heart.slash")
                         }
                         .tint(.gray)
-                        .disabled(!canSendFeedback(listen))
+                        .disabled(!canSendFeedback(listen, hasToken: hasToken))
 
                         Button {
                             perform {
@@ -70,7 +72,7 @@ struct MobileListensView: View {
                             }
                         }
                         .tint(.orange)
-                        .disabled(!canSendFeedback(listen))
+                        .disabled(!canSendFeedback(listen, hasToken: hasToken))
                     }
                     .swipeActions(edge: .trailing) {
                         Button(role: .destructive) {
@@ -91,7 +93,7 @@ struct MobileListensView: View {
                 } label: {
                     Image(systemName: "plus")
                 }
-                .disabled(!listeningStore.hasStoredToken)
+                .disabled(!hasToken)
                 .accessibilityLabel("Add Listen")
                 .accessibilityIdentifier("listens.add")
             }
@@ -144,8 +146,8 @@ struct MobileListensView: View {
         listen.listenedAt != nil && listen.recordingMSID?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false
     }
 
-    private func canSendFeedback(_ listen: MobileListenSummary) -> Bool {
-        listeningStore.hasStoredToken &&
+    private func canSendFeedback(_ listen: MobileListenSummary, hasToken: Bool) -> Bool {
+        hasToken &&
             (listen.recordingMBID?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false ||
                 listen.recordingMSID?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false)
     }

@@ -162,6 +162,19 @@ final class ListenBrainzServiceTests: XCTestCase {
         XCTAssertEqual(ListenBrainzURLProtocol.requests.count, 4, "A cancelled request must not be retried.")
     }
 
+    func testListensOfAPeriodAreAskedForWithBothLimits() async throws {
+        var asked: URL?
+        let service = makeService(tokenStore: TestListenBrainzTokenStore(token: nil)) { request in
+            asked = request.url
+            return (HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!,
+                    Data(#"{"payload":{"count":0,"listens":[]}}"#.utf8))
+        }
+        let period = Date(timeIntervalSince1970: 1_000)...Date(timeIntervalSince1970: 2_000)
+        let listens = try await service.fetchListens(username: "alice", during: period, count: 1000)
+        XCTAssertTrue(listens.isEmpty)
+        XCTAssertEqual(asked?.query, "count=1000&min_ts=999&max_ts=2001")
+    }
+
     func testUnreachableHTTPProxyIsReportedInWords() async {
         let service = makeService(tokenStore: TestListenBrainzTokenStore(token: "token")) { _ in
             throw NSError(domain: kCFErrorDomainCFNetwork as String, code: 310)

@@ -1042,6 +1042,11 @@ private final class FakeMobileListenBrainzClient: MobileListenBrainzClient {
         return Array(recentListens.prefix(count))
     }
 
+    func fetchListens(username: String, during period: ClosedRange<Date>, count: Int) async throws -> [ListenBrainzListen] {
+        if let recentListensError { throw recentListensError }
+        return Array(recentListens.filter { $0.listenedAt.map(period.contains) ?? false }.prefix(count))
+    }
+
     func fetchCurrentPin(username: String) async throws -> ListenBrainzPinnedRecording? {
         pinRefreshUsernames.append(username)
         return currentPin

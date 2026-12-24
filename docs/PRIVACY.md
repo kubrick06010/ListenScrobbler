@@ -21,7 +21,7 @@ everything in this section, including the token.
 | Your token | With requests to ListenBrainz, to identify your account |
 | Title, artist, album, player name, app name and version | On macOS, about 10 seconds after a track starts ("now playing") |
 | The same, plus the time the track started | After half the track or four minutes, whichever comes first (at least 30 seconds). If you are offline, later |
-| Manual listens and listens found by the iOS Music library scan | When you submit one or run a scan. They can include details of the source, such as the music service |
+| Manual listens and listens found by the iOS Music library scan | When you submit one or run a scan, and automatically later if sending failed. They can include details of the source, such as the music service |
 | Loves, pins, follows, playlists, recommendations, deletions | When you use those actions. Notes you add to a pin or a recommendation are included |
 | Your username and the identifiers of artists, releases, and recordings | When the app loads listens, charts, social data, recommendations, or listening counts |
 
