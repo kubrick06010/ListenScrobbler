@@ -123,9 +123,9 @@ try {
     Start-Sleep 8
     $controls.PlaybackStatus = [Windows.Media.MediaPlaybackStatus]::Playing
     Start-Sleep 17
-    Check 'the pause does not count' ((Listens 'One').Count -eq 0)
+    Check 'the pause does not count' (@(Listens 'One').Count -eq 0)
     Start-Sleep 11
-    Check 'one listen after the threshold' ((Listens 'One').Count -eq 1)
+    Check 'one listen after the threshold' (@(Listens 'One').Count -eq 1)
 
     New-Item $down | Out-Null
     Play 'Two' 0
@@ -137,16 +137,16 @@ try {
     Remove-Item $down
     'bob-token' | & $Exe login
     StartDaemon; Start-Sleep 6; StopDaemon
-    Check 'it is not sent as another account' ((Listens 'Two').Count -eq 0)
+    Check 'it is not sent as another account' (@(Listens 'Two').Count -eq 0)
     'alice-token' | & $Exe login
     StartDaemon; Start-Sleep 6; StopDaemon
-    $two = Listens 'Two'
+    $two = @(Listens 'Two')
     Check 'it is sent as the account that heard it' ($two.Count -eq 1 -and $two[0].user -eq 'alice')
-    Check 'nothing was sent twice' ((Listens 'One').Count -eq 1)
+    Check 'nothing was sent twice' (@(Listens 'One').Count -eq 1)
 } finally {
     '--- server'; Get-Content $log, "$work\server.err" -ErrorAction SilentlyContinue
     1..[Math]::Max(1, $daemons) | ForEach-Object {
-        "--- daemon $_"; Get-Content "$work\daemon$_.log", "$work\daemon$_.err" -ErrorAction SilentlyContinue
+        "--- daemon $_"; Get-Content -Encoding UTF8 "$work\daemon$_.log", "$work\daemon$_.err" -ErrorAction SilentlyContinue
     }
     Stop-Process -Id $server.Id -Force -ErrorAction SilentlyContinue
 }
