@@ -40,8 +40,6 @@ scrobbler (working and verified); a full GUI requires a new UI layer.**
 ## Verification (2026-11-27, Docker `swift:6.1-jammy`, aarch64)
 
 - `swift build -c release` — OK. The package also builds on macOS with SwiftPM.
-- `script/linux_test.sh` — **86 tests passed, 0 failed** (existing ListenBrainz,
-  MusicBrainz, artwork, queue and normalization suites + new desktop tests).
 - End to end: `dbus-run-session` + `mpv` with `mpv-mpris` playing a 60 s tagged
   file, `listenscrobbler run --dry-run`, then `playerctl pause` for 8 s and
   `playerctl play`. The daemon announced now-playing immediately and emitted the
@@ -49,9 +47,19 @@ scrobbler (working and verified); a full GUI requires a new UI layer.**
 - Not verified: a real submission against api.listenbrainz.org (needs a user
   token), desktop sessions other than a bare D-Bus session, x86_64.
 
-Changes made after that run (queue before sending, hidden token prompt, daemon
-lock, account file, query for the player still playing) were built and tested on macOS only
-and still have to go through `script/linux_test.sh`.
+Until 2026-12-24 `script/linux_test.sh` executed no test and still reported them
+as passed, so earlier results from it do not count.
+
+## Verification (2026-12-24, Docker `swift:6.1-jammy`, aarch64)
+
+- `script/linux_test.sh`: 125 tests passed, 0 failed.
+- End to end with `playerctl` 2.4.1, two `mpv` windows, and a local server in
+  place of ListenBrainz: login through a pipe, pause and resume, daemon
+  restarted in the middle of a track, server down, change of account, two
+  windows of the same player, and a player killed while another was paused.
+  Every listen arrived once and with the right account.
+- Not verified: the real ListenBrainz, the systemd unit, a desktop session,
+  x86_64.
 
 ## Runtime layout
 

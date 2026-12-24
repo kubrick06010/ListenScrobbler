@@ -35,13 +35,17 @@ enum LinuxMPRISSource {
         process.arguments = ["--all-players", "--player=\(player)", "status"]
         process.standardOutput = output
         process.standardError = FileHandle.nullDevice
+        // On Linux `waitUntilExit()` can miss the end of a short process and
+        // never return.
+        let exited = DispatchSemaphore(value: 0)
+        process.terminationHandler = { _ in exited.signal() }
         do {
             try process.run()
         } catch {
             return true
         }
         let data = output.fileHandleForReading.readDataToEndOfFile()
-        process.waitUntilExit()
+        exited.wait()
         return String(decoding: data, as: UTF8.self).split(separator: "\n").contains("Playing")
     }
 
