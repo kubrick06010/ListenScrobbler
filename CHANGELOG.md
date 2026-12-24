@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 1.2.1 - 2026-12-24
 
 ### Changed
 
@@ -10,6 +10,7 @@
 - The iOS Discover screen names its search button and reads each figure with its
   label.
 - Reduce Motion also applies to the iOS introduction.
+- Advanced macOS to version `1.2.1` build `15`.
 
 ### Fixed
 
