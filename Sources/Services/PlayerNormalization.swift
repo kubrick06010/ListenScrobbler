@@ -73,9 +73,9 @@ enum PlayerNotificationNormalizer {
         let state = normalizedState(from: info)
         switch state {
         case .paused:
-            return .paused
+            return .paused(sourceApp: sourceApp)
         case .stopped:
-            return .stopped
+            return .stopped(sourceApp: sourceApp)
         case .playing, .unknown:
             break
         }

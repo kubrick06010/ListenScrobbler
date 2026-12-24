@@ -271,6 +271,9 @@ final class ScrobbleService: ObservableObject {
     private var hasQueuedCurrentTrack = false
     private var hasSentNowPlayingForCurrentTrack = false
     private var currentListenBrainzRecordingMSID: String?
+    /// Songs loved in this session. ListenBrainz does not include feedback in
+    /// the listens it returns.
+    private var lovedSongs: Set<String> = []
     private var recentScrobbles: [String: Date] = [:]
     private var friendGraphCache: [String: [String]] = [:]
     // Two graph depths are kept on purpose: quick probes keep list rows cheap,
@@ -640,6 +643,7 @@ final class ScrobbleService: ObservableObject {
         listenBrainzPlaylistsStatus = status
         listenBrainzCurrentTrackLoved = false
         isUpdatingListenBrainzFeedback = false
+        lovedSongs = []
         latestScrobbles = []
         scrobblesStatus = status
     }
@@ -1303,6 +1307,7 @@ final class ScrobbleService: ObservableObject {
                     try await listenBrainz.unloveRecording(recordingMsid: msid)
                 }
             }
+            rememberLove(title: track.title, artist: track.artist, loved: shouldLove)
             guard isCurrent() else { return }
             listenBrainzCurrentTrackLoved = shouldLove
             listenBrainzFeedbackStatus = shouldLove
@@ -2228,8 +2233,12 @@ final class ScrobbleService: ObservableObject {
                 }
             }
 
+            rememberLove(title: title, artist: artist, loved: shouldLove)
             if let sourceScrobbleID {
                 updateLovedState(for: sourceScrobbleID, loved: shouldLove)
+            }
+            if let currentTrack, songKey(title: currentTrack.title, artist: currentTrack.artist) == songKey(title: title, artist: artist) {
+                listenBrainzCurrentTrackLoved = shouldLove
             }
             listenBrainzFeedbackStatus = shouldLove
                 ? AppLocalization.string("Loved \(displayTitle)")
@@ -2269,20 +2278,23 @@ final class ScrobbleService: ObservableObject {
 
     private func updateLovedState(for id: String, loved: Bool) {
         guard let index = latestScrobbles.firstIndex(where: { $0.id == id }) else { return }
-        let item = latestScrobbles[index]
-        latestScrobbles[index] = CompatibilityRecentScrobble(
-            id: item.id,
-            track: item.track,
-            artist: item.artist,
-            album: item.album,
-            imageURL: item.imageURL,
-            url: item.url,
-            loved: loved,
-            playedAt: item.playedAt,
-            nowPlaying: item.nowPlaying,
-            recordingMbid: item.recordingMbid,
-            recordingMsid: item.recordingMsid
-        )
+        latestScrobbles[index] = latestScrobbles[index].withLoved(loved)
+    }
+
+    private func songKey(title: String, artist: String) -> String {
+        "\(normalizedName(artist))|\(normalizedName(title))"
+    }
+
+    private func rememberLove(title: String, artist: String, loved: Bool) {
+        let key = songKey(title: title, artist: artist)
+        if loved {
+            lovedSongs.insert(key)
+        } else {
+            lovedSongs.remove(key)
+        }
+        latestScrobbles = latestScrobbles.map {
+            songKey(title: $0.track, artist: $0.artist) == key ? $0.withLoved(loved) : $0
+        }
     }
 
     func submitQueued() async {
@@ -2332,14 +2344,14 @@ final class ScrobbleService: ObservableObject {
                 case .compatibility:
                     try await api.scrobble(job.track)
                 case .listenBrainz:
-                    try await listenBrainz.submitListen(job.track)
+                    try await listenBrainz.submitListenReportingFailure(job.track)
                     listenBrainzStatus = AppLocalization.string("Submitted listen")
                 }
                 handleSubmitted(job)
             } catch {
                 // A cancelled request is not an attempt: the next pass sends it.
                 guard !isCancellation(error) else { break }
-                if error as? ListenBrainzError == .invalidToken {
+                if (error as? ListenBrainzRequestFailure)?.error == .invalidToken {
                     rejectedListenBrainzCredentials = credentials
                 }
                 handleSubmissionFailure(of: job, error: error)
@@ -2377,8 +2389,8 @@ final class ScrobbleService: ObservableObject {
 
     private func handleSubmissionFailure(of job: ScrobbleSubmissionJob, error: Error) {
         queueSubmitFailures += 1
-        if error is ListenBrainzError {
-            handleListenBrainz(error: error)
+        if let failure = error as? ListenBrainzRequestFailure {
+            handleListenBrainz(error: failure.error)
         } else {
             handle(error: error)
         }
@@ -2533,16 +2545,28 @@ final class ScrobbleService: ObservableObject {
 
     private func handlePlayerEvent(_ event: PlayerEvent) {
         playerEventCount += 1
+        if monitorStatus != monitor.statusDescription {
+            // A player can turn out to deny Automation access at any event.
+            monitorStatus = monitor.statusDescription
+        }
         switch event {
         case let .trackStarted(track):
             handleTrackStarted(track)
-        case .paused:
+        case let .paused(sourceApp):
+            guard concernsCurrentTrack(sourceApp) else { return }
             handlePaused()
         case .resumed:
             handleResumed()
-        case .stopped:
+        case let .stopped(sourceApp):
+            guard concernsCurrentTrack(sourceApp) else { return }
             handleStopped()
         }
+    }
+
+    /// Pausing or quitting one player says nothing about a track in another.
+    private func concernsCurrentTrack(_ sourceApp: String?) -> Bool {
+        guard let sourceApp, let currentApp = currentTrack?.sourceApp else { return true }
+        return canonicalPlayerName(sourceApp) == canonicalPlayerName(currentApp)
     }
 
     private func handleTrackStarted(_ track: Track) {
@@ -2579,7 +2603,7 @@ final class ScrobbleService: ObservableObject {
         hasQueuedCurrentTrack = false
         hasSentNowPlayingForCurrentTrack = false
         currentListenBrainzRecordingMSID = nil
-        listenBrainzCurrentTrackLoved = false
+        listenBrainzCurrentTrackLoved = lovedSongs.contains(songKey(title: track.title, artist: track.artist))
         listenBrainzFeedbackStatus = listenBrainzEnabled
             ? AppLocalization.string("Ready to love \(track.title)")
             : AppLocalization.string("Connect ListenBrainz to love tracks")
@@ -2782,25 +2806,17 @@ final class ScrobbleService: ObservableObject {
     }
 
     private func submissionFailure(for error: Error) -> SubmissionFailure {
-        if let listenBrainzError = error as? ListenBrainzError {
-            switch listenBrainzError {
-            case .missingToken, .invalidToken:
+        if let failure = error as? ListenBrainzRequestFailure {
+            if failure.isPermanentRejection { return .rejected }
+            switch (failure.error, failure.statusCode) {
+            case (.missingToken, _), (.invalidToken, _):
                 return .needsAuthentication
-            case let .rateLimited(retryAfter):
-                return .serviceUnavailable(retryAfter: retryAfter)
-            case .invalidResponse, .transport:
-                return .serviceUnavailable(retryAfter: nil)
-            case .api:
-                switch httpStatusCode(of: listenBrainzError) {
-                case nil:
-                    return .listenFailed
-                case 400, 413, 422:
-                    return .rejected
-                default:
-                    // An outage, or a wrong server address or proxy (403, 404,
-                    // 407), would fail the same way for every listen.
-                    return .serviceUnavailable(retryAfter: nil)
-                }
+            case (_, 413), (_, 422):
+                return .listenFailed
+            default:
+                // Without a connection, during an outage, or with a wrong
+                // server address or proxy, every listen would fail the same way.
+                return .serviceUnavailable(retryAfter: failure.retryAfter)
             }
         }
         guard let apiError = error as? CompatibilityAPIError else {
@@ -2816,13 +2832,6 @@ final class ScrobbleService: ObservableObject {
         case .api:
             return .rejected
         }
-    }
-
-    /// `ListenBrainzError` has no status of its own; only the message used for
-    /// responses without an explanation mentions it.
-    private func httpStatusCode(of error: ListenBrainzError) -> Int? {
-        guard case let .api(message) = error, message.hasPrefix("ListenBrainz returned HTTP ") else { return nil }
-        return Int(message.filter(\.isNumber))
     }
 
     private func scheduleNowPlayingIfNeeded() {
@@ -3654,7 +3663,10 @@ final class ScrobbleService: ObservableObject {
             do {
                 let listens = try await listenBrainz.fetchRecentListens(username: username, count: 100)
                 guard listenBrainzUsername == username else { return }
-                latestScrobbles = listens.map(CompatibilityRecentScrobble.init(listenBrainzListen:))
+                latestScrobbles = listens.map { listen in
+                    CompatibilityRecentScrobble(listenBrainzListen: listen)
+                        .withLoved(lovedSongs.contains(songKey(title: listen.trackName, artist: listen.artistName)))
+                }
                 scrobblesStatus = AppLocalization.string("Loaded ListenBrainz listens")
                 return
             } catch {
@@ -4113,7 +4125,8 @@ final class ScrobbleService: ObservableObject {
             refreshListenBrainzState()
         } catch {
             guard !isCancellation(error), credentials == listenBrainzCredentials else { return }
-            if let error = error as? ListenBrainzError, [404, 405].contains(httpStatusCode(of: error)) {
+            // `ListenBrainzError` mentions the status only in this message.
+            if [404, 405].contains(where: { error as? ListenBrainzError == .api(message: "ListenBrainz returned HTTP \($0).") }) {
                 // A compatible server that takes listens but not this question.
                 handleIdentified(username: nil, credentials: credentials)
                 return
@@ -4323,6 +4336,22 @@ final class ScrobbleService: ObservableObject {
 }
 
 private extension CompatibilityRecentScrobble {
+    func withLoved(_ loved: Bool) -> CompatibilityRecentScrobble {
+        CompatibilityRecentScrobble(
+            id: id,
+            track: track,
+            artist: artist,
+            album: album,
+            artworkResolution: artworkResolution,
+            url: url,
+            loved: loved,
+            playedAt: playedAt,
+            nowPlaying: nowPlaying,
+            recordingMbid: recordingMbid,
+            recordingMsid: recordingMsid
+        )
+    }
+
     init(listenBrainzListen listen: ListenBrainzListen) {
         self.init(
             id: "listenbrainz-\(listen.id)",

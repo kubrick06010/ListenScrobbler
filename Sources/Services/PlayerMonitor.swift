@@ -5,9 +5,11 @@ import AppKit
 
 enum PlayerEvent {
     case trackStarted(Track)
-    case paused
+    /// `sourceApp` is the player that paused or stopped, as in
+    /// `Track.sourceApp`: it need not be the one that is being counted.
+    case paused(sourceApp: String? = nil)
     case resumed
-    case stopped
+    case stopped(sourceApp: String? = nil)
 }
 
 protocol PlayerMonitor: AnyObject {

@@ -64,9 +64,10 @@ final class PlayerNormalizationTests: XCTestCase {
             metadataProvider: nil
         )
 
-        guard case .paused? = event else {
+        guard case let .paused(sourceApp)? = event else {
             return XCTFail("Expected paused event")
         }
+        XCTAssertEqual(sourceApp, "Spotify")
     }
 
     func testPlayingPayloadWithMetadataCreatesTrackEvent() {
@@ -212,9 +213,10 @@ final class PlayerNormalizationTests: XCTestCase {
             metadataProvider: nil
         )
 
-        guard case .stopped? = event else {
+        guard case let .stopped(sourceApp)? = event else {
             return XCTFail("Expected stopped event")
         }
+        XCTAssertEqual(sourceApp, "iTunes")
     }
 }
 

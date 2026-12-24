@@ -121,7 +121,7 @@ private struct QueueSubmissionRow: View {
                     .padding(.horizontal, 7)
                     .padding(.vertical, 3)
                     .background(Color.accentColor.opacity(0.12), in: Capsule())
-                Text(AppLocalization.date(job.track.startedAt, date: .omitted, time: .shortened))
+                Text(ListenDate.label(for: job.track.startedAt))
                     .font(.custom("Avenir Next Regular", size: 11))
                     .foregroundStyle(.secondary)
                 if job.attempts > 0 {

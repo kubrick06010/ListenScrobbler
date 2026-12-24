@@ -111,7 +111,7 @@ final class ScrobbleServiceTests: XCTestCase {
 
         monitor.emit(.trackStarted(makeTrack(duration: 180)))
         await Task.yield()
-        monitor.emit(.paused)
+        monitor.emit(.paused())
         await Task.yield()
 
         await sleepLatch.release(1)
@@ -133,7 +133,7 @@ final class ScrobbleServiceTests: XCTestCase {
         let service = makePlaybackService(monitor: monitor)
         let original = makePlayback(playedFor: 18)
         monitor.emit(.trackStarted(original))
-        monitor.emit(.paused)
+        monitor.emit(.paused())
         await settlePlayerEvents()
 
         // When the player resumes, which it reports as a plain "Playing" notification.
@@ -157,7 +157,7 @@ final class ScrobbleServiceTests: XCTestCase {
         await settlePlayerEvents()
 
         // When a pause and a resume are delivered back to back.
-        monitor.emit(.paused)
+        monitor.emit(.paused())
         monitor.emit(try playingNotification(sourceApp: "Apple Music"))
         await settlePlayerEvents()
 
@@ -173,12 +173,12 @@ final class ScrobbleServiceTests: XCTestCase {
         let service = makePlaybackService(monitor: monitor)
         let original = makePlayback(duration: 600, playedFor: 300)
         monitor.emit(.trackStarted(original))
-        monitor.emit(.paused)
+        monitor.emit(.paused())
         await settlePlayerEvents()
 
         // When it resumes, plays long enough to pass the threshold again, and stops.
         monitor.emit(try playingNotification(duration: 600, playedFor: 250, sourceApp: "Apple Music"))
-        monitor.emit(.stopped)
+        monitor.emit(.stopped())
         await settlePlayerEvents()
 
         // Then there is one listen, dated when playback first started.
@@ -192,8 +192,8 @@ final class ScrobbleServiceTests: XCTestCase {
         let service = makePlaybackService(monitor: monitor)
         let original = makePlayback(playedFor: 40)
         monitor.emit(.trackStarted(original))
-        monitor.emit(.paused)
-        monitor.emit(.paused)
+        monitor.emit(.paused())
+        monitor.emit(.paused())
         await settlePlayerEvents()
 
         // When Music.app posts both of its notifications for a single resume.
@@ -251,7 +251,7 @@ final class ScrobbleServiceTests: XCTestCase {
         let service = makePlaybackService(monitor: monitor)
         let original = makePlayback(playedFor: 60)
         monitor.emit(.trackStarted(original))
-        monitor.emit(.paused)
+        monitor.emit(.paused())
         await settlePlayerEvents()
 
         // When the user plays it again.
@@ -269,7 +269,7 @@ final class ScrobbleServiceTests: XCTestCase {
         let monitor = TestMonitor()
         let service = makePlaybackService(monitor: monitor)
         monitor.emit(.trackStarted(makePlayback(playedFor: 20)))
-        monitor.emit(.paused)
+        monitor.emit(.paused())
         await settlePlayerEvents()
 
         // When a different track starts.
@@ -289,7 +289,7 @@ final class ScrobbleServiceTests: XCTestCase {
         let service = makePlaybackService(monitor: monitor)
         let original = makePlayback(playedFor: 20)
         monitor.emit(.trackStarted(original))
-        monitor.emit(.paused)
+        monitor.emit(.paused())
         await settlePlayerEvents()
 
         // When Spotify starts the same track.
@@ -715,7 +715,7 @@ final class ScrobbleServiceTests: XCTestCase {
         let service = makeQueueService(
             api: api,
             listenBrainz: configuredListenBrainzService(
-                urlSession: makeListenBrainzSession(statusCode: 503, body: "")
+                urlSession: makeListenBrainzSession(statusCode: 503, body: #"{"code":503,"error":"Unavailable"}"#)
             ),
             queueStore: queueStore,
             sleepLatch: SleepLatch()
@@ -838,10 +838,9 @@ final class ScrobbleServiceTests: XCTestCase {
         let session = makeMockedSession { request in
             let fails = Self.bodyText(of: request).contains(rejects)
             let response = HTTPURLResponse(
-                url: request.url!, statusCode: fails ? 500 : 200, httpVersion: nil, headerFields: nil
+                url: request.url!, statusCode: fails ? 413 : 200, httpVersion: nil, headerFields: nil
             )!
-            // An explained error, which ListenBrainzError passes on without its status.
-            return (response, Data((fails ? #"{"error":"Cannot process"}"# : #"{"status":"ok"}"#).utf8))
+            return (response, Data((fails ? #"{"code":413,"error":"Payload too large"}"# : #"{"status":"ok"}"#).utf8))
         }
         let queueStore = InMemoryQueueStore()
         queueStore.saveJobs([
@@ -870,6 +869,43 @@ final class ScrobbleServiceTests: XCTestCase {
         XCTAssertEqual(service.queuedSubmissionJobs.map(\.track.title), [rejects])
         XCTAssertEqual(service.queuedSubmissionJobs.first?.attempts, 21, "The old listen must not be sent along.")
         XCTAssertEqual(service.nextRetryAt, now.addingTimeInterval(7198))
+    }
+
+    @MainActor
+    func testListenThatBreaksTheServerDoesNotHoldUpNewOnes() async {
+        // Given a listen that makes the server fail every time, as in an outage.
+        var now = Date()
+        let session = makeMockedSession { request in
+            let fails = Self.bodyText(of: request).contains("Broken")
+            let response = HTTPURLResponse(
+                url: request.url!, statusCode: fails ? 500 : 200, httpVersion: nil, headerFields: nil
+            )!
+            return (response, Data(#"{"status":"ok"}"#.utf8))
+        }
+        let queueStore = InMemoryQueueStore()
+        queueStore.saveJobs([
+            ScrobbleSubmissionJob(backend: .listenBrainz, track: makeTrack(title: "Broken", duration: 180), attempts: 20)
+        ])
+        let monitor = TestMonitor()
+        let service = makeQueueService(
+            api: signedOutAPI(),
+            listenBrainz: configuredListenBrainzService(sessionProvider: { session }, sleep: { _ in }),
+            queueStore: queueStore, sleepLatch: SleepLatch(), monitor: monitor, retryClock: { now }
+        )
+
+        for title in ["First", "Second", "Third"] {
+            // When it failed just now and another track is counted.
+            await service.submitQueued()
+            monitor.emit(.trackStarted(makeTrack(title: title, duration: 180)))
+            await settlePlayerEvents()
+            service.queueCurrentTrack()
+
+            // Then the new one goes first, seconds later.
+            XCTAssertLessThanOrEqual(service.nextRetryAt ?? .distantFuture, now.addingTimeInterval(4))
+            now.addTimeInterval(4)
+            await service.submitQueued()
+            XCTAssertEqual(service.queuedSubmissionJobs.map(\.track.title), ["Broken"])
+        }
     }
 
     @MainActor
@@ -955,7 +991,7 @@ final class ScrobbleServiceTests: XCTestCase {
             let response = HTTPURLResponse(
                 url: request.url!, statusCode: fails ? 400 : 200, httpVersion: nil, headerFields: nil
             )!
-            return (response, Data(fails ? "".utf8 : #"{"status":"ok"}"#.utf8))
+            return (response, Data((fails ? #"{"code":400,"error":"Bad listen"}"# : #"{"status":"ok"}"#).utf8))
         }
         let queueStore = InMemoryQueueStore()
         queueStore.saveJobs(["Refused", "Valid"].map {
@@ -977,7 +1013,7 @@ final class ScrobbleServiceTests: XCTestCase {
         let rejected = try XCTUnwrap(service.queuedSubmissionJobs.first)
         XCTAssertEqual(service.queuedSubmissionJobs.map(\.track.title), ["Refused"])
         XCTAssertTrue(rejected.isRejected)
-        XCTAssertEqual(rejected.lastError, "ListenBrainz returned HTTP 400.")
+        XCTAssertEqual(rejected.lastError, "Bad listen")
         XCTAssertEqual(queueStore.loadJobs(), [rejected])
         XCTAssertFalse(service.isRetryScheduled)
 
@@ -1177,6 +1213,40 @@ final class ScrobbleServiceTests: XCTestCase {
         withExtendedLifetime(service) {}
     }
 
+    @MainActor
+    func testPauseOrStopOfAnotherPlayerDoesNotAffectTheCurrentTrack() async {
+        let monitor = TestMonitor()
+        let service = makePlaybackService(monitor: monitor)
+        monitor.emit(.trackStarted(makePlayback(playedFor: 5)))
+        await settlePlayerEvents()
+
+        monitor.emit(.paused(sourceApp: "Spotify"))
+        monitor.emit(.stopped(sourceApp: "Spotify"))
+        await settlePlayerEvents()
+        XCTAssertEqual(service.playbackState, "Playing")
+        XCTAssertNotNil(service.currentTrack)
+
+        // Music.app may also report under its former name.
+        monitor.emit(.paused(sourceApp: "iTunes"))
+        await settlePlayerEvents()
+        XCTAssertEqual(service.playbackState, "Paused")
+        monitor.emit(.stopped(sourceApp: "Apple Music"))
+        await settlePlayerEvents()
+        XCTAssertNil(service.currentTrack)
+    }
+
+    @MainActor
+    func testMonitorStatusFollowsTheMonitor() async {
+        let monitor = TestMonitor()
+        let service = makePlaybackService(monitor: monitor)
+
+        monitor.statusDescription = "Automation denied"
+        monitor.emit(.stopped(sourceApp: "Spotify"))
+        await settlePlayerEvents()
+
+        XCTAssertEqual(service.monitorStatus, "Automation denied")
+    }
+
     // MARK: - Details of the current track and the inspector
 
     @MainActor
@@ -1193,7 +1263,7 @@ final class ScrobbleServiceTests: XCTestCase {
         XCTAssertEqual(service.currentOpenEntityDetails?.recordingMBID, "rec-One")
 
         // When the same playback resumes, the details stay.
-        monitor.emit(.paused)
+        monitor.emit(.paused())
         monitor.emit(.trackStarted(makeTrack(title: "One", duration: 200)))
         await settlePlayerEvents()
         XCTAssertEqual(service.currentOpenEntityDetails?.recordingMBID, "rec-One")
@@ -1448,6 +1518,29 @@ final class ScrobbleServiceTests: XCTestCase {
         XCTAssertTrue(service.latestScrobbles.isEmpty)
         XCTAssertEqual(service.listenBrainzStats?.recentListens.count, 0)
         XCTAssertEqual(service.listenBrainzStats?.totalListenCount, 45_000)
+    }
+
+    @MainActor
+    func testLoveSurvivesARefreshAndIsKnownWhenTheSongPlays() async throws {
+        let monitor = TestMonitor()
+        let service = makeQueueService(
+            api: signedOutAPI(), listenBrainz: configuredListenBrainzService(urlSession: makeMetadataSession()),
+            queueStore: InMemoryQueueStore(), sleepLatch: SleepLatch(), monitor: monitor
+        )
+        await service.refreshScrobbles()
+        await service.toggleLove(scrobble: try XCTUnwrap(service.latestScrobbles.first))
+        await service.refreshScrobbles()
+        XCTAssertEqual(service.latestScrobbles.map(\.loved), [true])
+
+        monitor.emit(.trackStarted(makeTrack(title: "Three", duration: 200)))
+        await settlePlayerEvents()
+        XCTAssertTrue(service.listenBrainzCurrentTrackLoved)
+
+        // When it is removed from the player, and the list is loaded again.
+        await service.toggleCurrentTrackLove()
+        await service.refreshScrobbles()
+        XCTAssertFalse(service.listenBrainzCurrentTrackLoved)
+        XCTAssertEqual(service.latestScrobbles.map(\.loved), [false])
     }
 
     private func signedOutAPI() -> MockAPI {
