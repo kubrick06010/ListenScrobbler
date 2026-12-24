@@ -34,7 +34,7 @@ struct SharedTimelineRow: View {
             ZStack {
                 RoundedRectangle(cornerRadius: 7, style: .continuous)
                     .fill(tint.opacity(0.20))
-                if let url = entry.artworkResolution?.automaticArtworkResolution.flatMap({ URL(string: $0.url) }) {
+                if let url = entry.displayArtworkURL {
                     CachedAsyncImage(url: url) { image in
                         image.resizable().scaledToFill()
                     } placeholder: {
@@ -52,7 +52,7 @@ struct SharedTimelineRow: View {
 
             VStack(alignment: .leading, spacing: 4) {
                 HStack(spacing: 6) {
-                    Text(entry.title)
+                    Text(vaultDisplayName(entry.title))
                         .font(.custom("Avenir Next Demi Bold", size: 14))
                         .lineLimit(1)
                     Text(entry.direction.displayName)
@@ -62,7 +62,7 @@ struct SharedTimelineRow: View {
                         .padding(.vertical, 2)
                         .background(Color.white.opacity(0.08), in: RoundedRectangle(cornerRadius: 4, style: .continuous))
                 }
-                Text(entry.artist)
+                Text(vaultDisplayName(entry.artist))
                     .font(.custom("Avenir Next Regular", size: 12))
                     .foregroundStyle(.secondary)
                 Text(entry.message ?? entry.participantSummary)
@@ -118,7 +118,7 @@ struct ObsessionTimelineRow: View {
             ZStack {
                 RoundedRectangle(cornerRadius: 7, style: .continuous)
                     .fill(Color.purple.opacity(0.20))
-                if let url = entry.artworkResolution?.automaticArtworkResolution.flatMap({ URL(string: $0.url) }) {
+                if let url = entry.displayArtworkURL {
                     CachedAsyncImage(url: url) { image in
                         image.resizable().scaledToFill()
                     } placeholder: {
@@ -189,6 +189,7 @@ struct ObsessionTimelineRow: View {
 struct SharedDetailView: View {
     let entry: SharedMusicEntry?
     let onDelete: (SharedMusicEntry) -> Void
+    @State private var entryPendingDeletion: SharedMusicEntry?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -197,17 +198,17 @@ struct SharedDetailView: View {
 
             if let entry {
                 VaultHeroCard(
-                    title: entry.title,
-                    subtitle: entry.artist,
+                    title: vaultDisplayName(entry.title),
+                    subtitle: vaultDisplayName(entry.artist),
                     label: entry.entityKind.displayName,
                     tint: .cyan,
-                    artworkResolution: entry.artworkResolution
+                    artworkURL: entry.displayArtworkURL
                 )
                 Label(entry.participantSummary, systemImage: "person.2.fill")
                     .font(.custom("Avenir Next Medium", size: 13))
                 Label(vaultDate(entry.createdAt), systemImage: "calendar")
                     .font(.custom("Avenir Next Medium", size: 13))
-                Label(entry.apiStatus ?? entry.source.displayName, systemImage: "checkmark.seal")
+                Label(entry.apiStatusDisplayName, systemImage: "checkmark.seal")
                     .font(.custom("Avenir Next Medium", size: 13))
                 Divider()
                 Text(entry.message ?? AppLocalization.string("No message attached."))
@@ -220,9 +221,10 @@ struct SharedDetailView: View {
                             Label("Open Source Link", systemImage: "arrow.up.right.square")
                         }
                         .buttonStyle(.bordered)
+                        .help(url.absoluteString)
                     }
                     Button(role: .destructive) {
-                        onDelete(entry)
+                        entryPendingDeletion = entry
                     } label: {
                         Label("Delete", systemImage: "trash")
                     }
@@ -234,6 +236,20 @@ struct SharedDetailView: View {
                     .foregroundStyle(.secondary)
             }
         }
+        .confirmationDialog(
+            "Delete this entry from the vault?",
+            isPresented: Binding(
+                get: { entryPendingDeletion != nil },
+                set: { if !$0 { entryPendingDeletion = nil } }
+            ),
+            titleVisibility: .visible,
+            presenting: entryPendingDeletion
+        ) { entry in
+            Button("Delete", role: .destructive) { onDelete(entry) }
+            Button("Cancel", role: .cancel) {}
+        } message: { entry in
+            Text(verbatim: "\(vaultDisplayName(entry.artist)) - \(vaultDisplayName(entry.title))")
+        }
     }
 }
 
@@ -241,6 +257,8 @@ struct ObsessionDetailView: View {
     @EnvironmentObject private var scrobbleService: ScrobbleService
     let entry: ObsessionEntry?
     let onDelete: (ObsessionEntry) -> Void
+    @State private var entryPendingDeletion: ObsessionEntry?
+    @State private var entryPendingPinChange: ObsessionEntry?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -253,7 +271,7 @@ struct ObsessionDetailView: View {
                     subtitle: entry.artist,
                     label: AppLocalization.string("Track"),
                     tint: .purple,
-                    artworkResolution: entry.artworkResolution
+                    artworkURL: entry.displayArtworkURL
                 )
                 Label(vaultDate(entry.setAt ?? entry.firstSeenAt), systemImage: "calendar")
                     .font(.custom("Avenir Next Medium", size: 13))
@@ -275,9 +293,10 @@ struct ObsessionDetailView: View {
                             Label("Open Source Link", systemImage: "arrow.up.right.square")
                         }
                         .buttonStyle(.bordered)
+                        .help(url.absoluteString)
                     }
                     Button {
-                        toggleListenBrainzPin(entry)
+                        entryPendingPinChange = entry
                     } label: {
                         if listenBrainzPinRowID(for: entry, scrobbleService: scrobbleService) == nil {
                             Label("Pin on ListenBrainz", systemImage: "pin")
@@ -289,7 +308,7 @@ struct ObsessionDetailView: View {
                     .disabled(!canToggleListenBrainzPin(entry, scrobbleService: scrobbleService))
                     if entry.source != .listenBrainzPin {
                         Button(role: .destructive) {
-                            onDelete(entry)
+                            entryPendingDeletion = entry
                         } label: {
                             Label("Delete", systemImage: "trash")
                         }
@@ -302,6 +321,46 @@ struct ObsessionDetailView: View {
                     .foregroundStyle(.secondary)
             }
         }
+        .confirmationDialog(
+            "Delete this entry from the vault?",
+            isPresented: Binding(
+                get: { entryPendingDeletion != nil },
+                set: { if !$0 { entryPendingDeletion = nil } }
+            ),
+            titleVisibility: .visible,
+            presenting: entryPendingDeletion
+        ) { entry in
+            Button("Delete", role: .destructive) { onDelete(entry) }
+            Button("Cancel", role: .cancel) {}
+        } message: { entry in
+            Text(verbatim: "\(entry.artist) - \(entry.track)")
+        }
+        .confirmationDialog(
+            pendingPinChangeDeletes ? "Delete this pin from ListenBrainz?" : "Pin this track on ListenBrainz?",
+            isPresented: Binding(
+                get: { entryPendingPinChange != nil },
+                set: { if !$0 { entryPendingPinChange = nil } }
+            ),
+            titleVisibility: .visible,
+            presenting: entryPendingPinChange
+        ) { entry in
+            if listenBrainzPinRowID(for: entry, scrobbleService: scrobbleService) == nil {
+                Button("Pin on ListenBrainz") { toggleListenBrainzPin(entry) }
+            } else {
+                Button("Delete ListenBrainz Pin", role: .destructive) { toggleListenBrainzPin(entry) }
+            }
+            Button("Cancel", role: .cancel) {}
+        } message: { entry in
+            if listenBrainzPinRowID(for: entry, scrobbleService: scrobbleService) == nil {
+                Text("The pin is public, includes the note, and replaces your current pin.")
+            } else {
+                Text(verbatim: "\(entry.artist) - \(entry.track)")
+            }
+        }
+    }
+
+    private var pendingPinChangeDeletes: Bool {
+        entryPendingPinChange.map { listenBrainzPinRowID(for: $0, scrobbleService: scrobbleService) != nil } ?? false
     }
 
     private func toggleListenBrainzPin(_ entry: ObsessionEntry) {
@@ -327,13 +386,13 @@ struct VaultHeroCard: View {
     let subtitle: String
     let label: String
     let tint: Color
-    var artworkResolution: ArtworkResolution? = nil
+    var artworkURL: URL? = nil
 
     var body: some View {
         ZStack(alignment: .bottomLeading) {
             RoundedRectangle(cornerRadius: 8, style: .continuous)
                 .fill(tint.opacity(0.22))
-            if let url = artworkResolution?.automaticArtworkResolution.flatMap({ URL(string: $0.url) }) {
+            if let url = artworkURL {
                 CachedAsyncImage(url: url) { image in
                     image.resizable().scaledToFill()
                 } placeholder: {
