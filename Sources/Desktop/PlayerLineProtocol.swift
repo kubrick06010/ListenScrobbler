@@ -106,6 +106,9 @@ struct PlayerSnapshotNormalizer {
     /// Furthest position reported for the active track.
     private var furthestPosition: TimeInterval = 0
     private var incompleteLine: String?
+    /// The last line came from another, silent player. Some helpers say nothing
+    /// more in that state, not even that the active player was closed.
+    private var heardSilentPlayer = false
 
     init(displayName: @escaping (String) -> String = { $0 }) {
         self.displayName = displayName
@@ -138,8 +141,10 @@ struct PlayerSnapshotNormalizer {
         now: Date = Date(),
         isStillPlaying: (String) -> Bool = { _ in true }
     ) -> [PlayerEvent] {
+        heardSilentPlayer = false
         if let activePlayer, !snapshot.player.isEmpty, snapshot.player != activePlayer {
             guard snapshot.status == .playing else {
+                heardSilentPlayer = true
                 return activeStatus == .playing && !isStillPlaying(activePlayer) ? stop() : []
             }
             // Something without a title, such as a video call, does not
@@ -169,6 +174,14 @@ struct PlayerSnapshotNormalizer {
             }
             return events
         }
+    }
+
+    /// To be called now and then: ends the active track if its player was closed
+    /// without the helper reporting it.
+    mutating func checkActivePlayer(isStillPlaying: (String) -> Bool) -> [PlayerEvent] {
+        guard heardSilentPlayer, activeStatus == .playing, let activePlayer,
+              !isStillPlaying(activePlayer) else { return [] }
+        return stop()
     }
 
     /// The helper is gone, so what is playing is unknown until the next one

@@ -80,8 +80,8 @@ final class DesktopPlaybackTests: XCTestCase {
     }
 
     func testRestartedDaemonDoesNotCountTheSamePlayAgain() {
-        XCTAssertEqual(listens([line(position: 120)], from: 0, until: 60, lastListened: track()).count, 0)
-        XCTAssertEqual(listens([line(position: 0)], from: 0, until: 120, lastListened: track()).count, 1)
+        XCTAssertEqual(listens([line(position: 120)], from: 0, until: 60, lastListened: [track()]).count, 0)
+        XCTAssertEqual(listens([line(position: 0)], from: 0, until: 120, lastListened: [track()]).count, 1)
     }
 
     // MARK: - Missed listens
@@ -139,6 +139,39 @@ final class DesktopPlaybackTests: XCTestCase {
 
     // MARK: - Helpers
 
+    func testATrackPausedWhileAnotherPlayerIsCountedStaysCounted() {
+        var session = DesktopScrobbleSession()
+        let start = Date(timeIntervalSince1970: 1_800_000_000)
+        func play(_ title: String, in app: String, at offset: TimeInterval, position: TimeInterval) -> Track {
+            Track(title: title, artist: "Artist", album: nil, duration: 300,
+                  startedAt: start.addingTimeInterval(offset - position), sourceApp: app)
+        }
+        func listens(_ actions: [DesktopScrobbleSession.Action]) -> Int {
+            actions.filter { if case .scrobble = $0 { return true } else { return false } }.count
+        }
+        _ = session.handle(.trackStarted(play("Song", in: "Spotify", at: 0, position: 0)), at: start)
+        XCTAssertEqual(listens(session.tick(at: start.addingTimeInterval(180))), 1)
+        _ = session.handle(.trackStarted(play("Video", in: "Firefox", at: 180, position: 0)), at: start.addingTimeInterval(180))
+        XCTAssertEqual(listens(session.tick(at: start.addingTimeInterval(400))), 1)
+        let resumed = session.handle(.trackStarted(play("Song", in: "Spotify", at: 400, position: 180)), at: start.addingTimeInterval(400))
+        XCTAssertEqual(listens(resumed + session.tick(at: start.addingTimeInterval(500))), 0)
+
+        // A month later it is another play, even if first seen halfway.
+        let month: TimeInterval = 30 * 24 * 60 * 60
+        let later = session.handle(.trackStarted(play("Song", in: "Spotify", at: month, position: 180)), at: start.addingTimeInterval(month))
+        XCTAssertEqual(listens(later), 1)
+    }
+
+    func testAPlayerClosedWithoutNoticeEndsItsTrack() {
+        var normalizer = PlayerSnapshotNormalizer()
+        _ = normalizer.events(for: PlayerSnapshot(status: .playing, player: "spotify", artist: "A", title: "Song", duration: 200))
+        XCTAssertTrue(normalizer.checkActivePlayer(isStillPlaying: { _ in false }).isEmpty)
+        _ = normalizer.events(for: PlayerSnapshot(status: .paused, player: "vlc", artist: "B", title: "Film", duration: 200))
+        XCTAssertTrue(normalizer.checkActivePlayer(isStillPlaying: { _ in true }).isEmpty)
+        XCTAssertEqual(normalizer.checkActivePlayer(isStillPlaying: { _ in false }).count, 1)
+        XCTAssertTrue(normalizer.checkActivePlayer(isStillPlaying: { _ in false }).isEmpty)
+    }
+
     private func line(status: String = "Playing", player: String = "spotify", title: String = "Song", position: Double = 0) -> String {
         "\(status)\t\(player)\tArtist\t\(title)\t\t200000000\t\(Int(position * 1_000_000))"
     }
@@ -152,7 +185,7 @@ final class DesktopPlaybackTests: XCTestCase {
         _ lines: [String],
         from start: Int,
         until end: Int = 0,
-        lastListened: Track? = nil,
+        lastListened: [Track] = [],
         isStillPlaying: @escaping (String) -> Bool = { _ in true }
     ) -> [Track] {
         var normalizer = PlayerSnapshotNormalizer()

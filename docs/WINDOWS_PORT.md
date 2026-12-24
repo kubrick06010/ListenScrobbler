@@ -60,8 +60,7 @@ layer-by-layer table. The shared commit is identical on both branches.
   `listenscrobbler` differ only by case and shared a build directory on NTFS.
   Fixed by renaming the executable target to `ListenScrobblerCLI`.
 - **Not verified yet:** real playback (Spotify, Media Player, a browser) on an
-  interactive desktop, a real ListenBrainz `login`/submission, and the
-  `UserDefaults` persistence location. Changes made after that run (choice of
+  interactive desktop, and a real ListenBrainz `login`/submission. Changes made after that run (choice of
   the playing session, transient states, hidden token prompt) have not been
   compiled or run on Windows yet.
 
@@ -93,7 +92,8 @@ swift build -c release --product listenscrobbler
 .build\release\listenscrobbler.exe login           # asks for the ListenBrainz user token
 .build\release\listenscrobbler.exe run
 
-# Start at logon (current user, hidden window):
+# Start at logon (current user). A console window stays open; closing it stops
+# the scrobbler:
 $exe = (Resolve-Path .build\release\listenscrobbler.exe).Path
 $action = New-ScheduledTaskAction -Execute $exe -Argument 'run'
 $trigger = New-ScheduledTaskTrigger -AtLogOn -User $env:USERNAME
@@ -106,6 +106,9 @@ Register-ScheduledTask -TaskName ListenScrobbler -Action $action -Trigger $trigg
 Do not start a second `listenscrobbler run` by hand while the task is active:
 unlike on GNU/Linux, nothing prevents it yet and listens would be counted twice.
 A track on repeat is counted once, because the helper only reports changes.
+
+`login` writes the token and, in `account.json`, its user name. With
+`LISTENBRAINZ_TOKEN` the name is asked from ListenBrainz at each start.
 
 `status` shows pending listens, listens held for another account and listens
 that ListenBrainz refused. All of them stay in `scrobble-queue.json`.

@@ -119,7 +119,7 @@ final class DesktopSubmitterTests: XCTestCase {
 
         XCTAssertTrue(savedWhileSending)
         XCTAssertEqual(store.loadJobs(), [])
-        let last = await submitter.lastListen()
+        let last = await submitter.lastListens().first
         XCTAssertEqual(last?.title, "Song")
     }
 
@@ -214,13 +214,13 @@ final class DesktopSubmitterTests: XCTestCase {
             let service = makeService { _ in answer }
             let before = service.settings
             var failed = false
-            do { _ = try await DesktopEntry.logIn(token: "typo", service: service) } catch { failed = true }
+            do { _ = try await DesktopEntry.logIn(token: "typo", service: service, account: makeAccount()) } catch { failed = true }
             XCTAssertTrue(failed)
             XCTAssertEqual(tokens.token, "token")
             XCTAssertEqual(service.settings, before)
         }
         let offline = makeService { _ in throw URLError(.notConnectedToInternet) }
-        do { _ = try await DesktopEntry.logIn(token: "new", service: offline) } catch {}
+        do { _ = try await DesktopEntry.logIn(token: "new", service: offline, account: makeAccount()) } catch {}
         XCTAssertEqual(tokens.token, "token")
         XCTAssertTrue(offline.isReadyForListenSubmission)
     }
@@ -228,12 +228,81 @@ final class DesktopSubmitterTests: XCTestCase {
     func testLoginStoresTheCheckedToken() async throws {
         let service = makeService { _ in (200, #"{"code":200,"message":"ok","valid":true,"user_name":"new-user"}"#) }
 
-        let username = try await DesktopEntry.logIn(token: "new", service: service)
+        let username = try await DesktopEntry.logIn(token: "new", service: service, account: makeAccount())
 
         XCTAssertEqual(username, "new-user")
         XCTAssertEqual(service.settings.username, "new-user")
         XCTAssertEqual(tokens.token, "new")
         XCTAssertEqual(StubURLProtocol.requests.first?.value(forHTTPHeaderField: "Authorization"), "Token new")
+    }
+
+    /// The daemon is another process than `login`, so nothing may live only in
+    /// the memory of the service.
+    func testLoginNameIsReadFromTheFileByARunningDaemon() async throws {
+        let daemon = makeAccount()
+        let service = makeService { _ in (200, #"{"code":200,"message":"ok","valid":true,"user_name":"bob"}"#) }
+        XCTAssertNil(daemon.name)
+        _ = try await DesktopEntry.logIn(token: "new", service: service, account: makeAccount())
+        XCTAssertEqual(daemon.name, "bob")
+        try makeAccount().forget()
+        XCTAssertNil(daemon.name)
+    }
+
+    func testListensOfANamedAccountAreHeldUntilTheTokenIsKnownToBeTheirs() async throws {
+        let store = makeStore()
+        store.saveJobs([ScrobbleSubmissionJob(backend: .listenBrainz, track: track("Hers"), owner: "alice")])
+        try makeAccount().save(name: "alice")
+        let outside = makeAccount(environmentToken: "token")
+        for (answer, left) in [(nil, 1), ("bob", 1)] as [(String?, Int)] {
+            let service = makeService { request in
+                guard let answer else { throw URLError(.notConnectedToInternet) }
+                return (200, #"{"code":200,"message":"ok","valid":true,"status":"ok","user_name":"\#(answer)"}"#)
+            }
+            let submitter = DesktopSubmitter(
+                listenBrainz: service, queueStore: store, accountName: { outside.name },
+                resolveAccount: { await outside.resolve(using: service) }, log: { _ in }
+            )
+            await submitter.flushQueue()
+            XCTAssertEqual(store.loadJobs().count, left)
+        }
+        XCTAssertEqual(outside.name, "bob")
+
+        let hers = makeAccount(environmentToken: "token")
+        let service = makeService { _ in (200, #"{"code":200,"message":"ok","valid":true,"status":"ok","user_name":"Alice"}"#) }
+        await DesktopSubmitter(
+            listenBrainz: service, queueStore: store, accountName: { hers.name },
+            resolveAccount: { await hers.resolve(using: service) }, log: { _ in }
+        ).flushQueue()
+        XCTAssertEqual(store.loadJobs().count, 0)
+    }
+
+    func testLastListensAreKeptPerPlayerAndTheOldFileIsRead() async throws {
+        let store = makeStore()
+        let service = makeService { _ in throw URLError(.notConnectedToInternet) }
+        let submitter = DesktopSubmitter(listenBrainz: service, queueStore: store, log: { _ in })
+        let file = store.queueFileURL.deletingLastPathComponent().appendingPathComponent("last-listen.json")
+        func heard(_ title: String, in app: String) -> Track {
+            Track(title: title, artist: "Artist", album: nil, duration: 200, startedAt: Date(), sourceApp: app)
+        }
+        await submitter.enqueue(heard("First", in: "mpv"))
+        try JSONEncoder().encode(heard("Old", in: "VLC")).write(to: file)
+        await submitter.enqueue(heard("Song", in: "Spotify"))
+        await submitter.enqueue(heard("Next", in: "Spotify"))
+        let titles = await submitter.lastListens().map(\.title)
+        XCTAssertEqual(titles, ["Next", "Old"])
+    }
+
+    func testTokenPipedByPowerShellLosesItsByteOrderMark() {
+        XCTAssertEqual("\u{FEFF}abc\r\n".trimmingCharacters(in: DesktopEntry.tokenPadding), "abc")
+    }
+
+    private func makeAccount(environmentToken: String? = nil) -> DesktopAccount {
+        let tokens = tokens
+        return DesktopAccount(
+            directory: root,
+            currentToken: { environmentToken ?? tokens.token },
+            environmentToken: { environmentToken }
+        )
     }
 
     func testControlCharactersDoNotReachTheTerminal() {
