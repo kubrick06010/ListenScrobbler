@@ -15,9 +15,10 @@ jobs:
     runs-on: windows-latest
     timeout-minutes: 45
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
-      - uses: compnerd/gha-setup-swift@main
+      # main after v0.5.1, the commit that the first green run used.
+      - uses: compnerd/gha-setup-swift@57fe462cd3c7b05ae8fcff79b00719312e305257 # main, 2026-10-29
         with:
           swift-version: swift-6.1-release
           swift-build: 6.1-RELEASE
