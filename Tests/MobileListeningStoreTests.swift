@@ -32,7 +32,7 @@ final class MobileListeningStoreTests: XCTestCase {
             pinnedUntil: nil,
             userName: "open-user"
         )
-        let store = MobileListeningStore(settingsStore: settingsStore, listenBrainz: client)
+        let store = makeStore(settingsStore, client)
 
         await store.connect(token: " token ", baseURL: URL(string: "https://lb.example")!)
 
@@ -65,7 +65,7 @@ final class MobileListeningStoreTests: XCTestCase {
                 imageURL: nil
             )
         ]
-        let store = MobileListeningStore(settingsStore: settingsStore, listenBrainz: client)
+        let store = makeStore(settingsStore, client)
 
         await store.refresh()
         let listen = try! XCTUnwrap(store.recentListens.first)
@@ -112,12 +112,7 @@ final class MobileListeningStoreTests: XCTestCase {
                 provider: .coverArtArchive
             )
         )
-        let store = MobileListeningStore(
-            settingsStore: settingsStore,
-            listenBrainz: client,
-            openMetadata: metadata,
-            automaticallyHydratesArtwork: true
-        )
+        let store = makeStore(settingsStore, client, openMetadata: metadata, automaticallyHydratesArtwork: true)
 
         await store.refresh()
         await store.waitForArtworkHydration()
@@ -159,7 +154,7 @@ final class MobileListeningStoreTests: XCTestCase {
             recentListens: [],
             fetchedAt: Date(timeIntervalSince1970: 1_700_000_000)
         )
-        let store = MobileListeningStore(settingsStore: settingsStore, listenBrainz: client)
+        let store = makeStore(settingsStore, client)
 
         await store.refreshStats(range: .month)
 
@@ -190,7 +185,7 @@ final class MobileListeningStoreTests: XCTestCase {
                 score: 0.98
             )
         ]
-        let store = MobileListeningStore(settingsStore: settingsStore, listenBrainz: client)
+        let store = makeStore(settingsStore, client)
 
         await store.refreshRecommendations()
 
@@ -208,7 +203,7 @@ final class MobileListeningStoreTests: XCTestCase {
     func testLoveAndUnloveUseRecordingIdentity() async {
         let settingsStore = makeSettingsStore(username: "open-user", token: "token")
         let client = FakeMobileListenBrainzClient(settingsStore: settingsStore)
-        let store = MobileListeningStore(settingsStore: settingsStore, listenBrainz: client)
+        let store = makeStore(settingsStore, client)
         let seed = MobileMusicDetailSeed(
             kind: .track,
             trackName: "French Disko",
@@ -225,7 +220,7 @@ final class MobileListeningStoreTests: XCTestCase {
         XCTAssertEqual(client.unlovedRecordingMBIDs, ["recording-mbid"])
     }
 
-    func testPinReplacesCurrentPinBeforePostingNewRecording() async {
+    func testPinLeavesReplacingTheCurrentPinToListenBrainz() async {
         let settingsStore = makeSettingsStore(username: "open-user", token: "token")
         let client = FakeMobileListenBrainzClient(settingsStore: settingsStore)
         client.currentPin = ListenBrainzPinnedRecording(
@@ -239,7 +234,7 @@ final class MobileListeningStoreTests: XCTestCase {
             pinnedUntil: nil,
             userName: "open-user"
         )
-        let store = MobileListeningStore(settingsStore: settingsStore, listenBrainz: client)
+        let store = makeStore(settingsStore, client)
         await store.refresh()
 
         let didPin = await store.pin(
@@ -252,7 +247,7 @@ final class MobileListeningStoreTests: XCTestCase {
         )
 
         XCTAssertTrue(didPin)
-        XCTAssertEqual(client.unpinCurrentCount, 1)
+        XCTAssertEqual(client.unpinCurrentCount, 0, "Unpinning first would lose the old pin if pinning failed.")
         XCTAssertEqual(client.pinnedRecordingMBIDs, ["new-mbid"])
     }
 
@@ -273,11 +268,7 @@ final class MobileListeningStoreTests: XCTestCase {
                 imageURL: nil
             )
         ]
-        let store = MobileListeningStore(
-            settingsStore: settingsStore,
-            listenBrainz: client,
-            openMetadata: metadata
-        )
+        let store = makeStore(settingsStore, client, openMetadata: metadata)
 
         await store.searchDiscovery(query: "stereolab", scope: .tracks)
 
@@ -310,7 +301,7 @@ final class MobileListeningStoreTests: XCTestCase {
                 imageURL: nil
             )
         ]
-        let store = MobileListeningStore(settingsStore: settingsStore, listenBrainz: client)
+        let store = makeStore(settingsStore, client)
 
         await store.refreshRadio(seed: MobileRadioSeed(id: "artist-1", artistName: "Wire", artistMBID: "artist-1"))
 
@@ -361,11 +352,7 @@ final class MobileListeningStoreTests: XCTestCase {
         ]
         let snapshotDefaults = InMemoryUserDefaults.make()
         let snapshotStore = MobileWidgetSnapshotStore(defaults: snapshotDefaults)
-        let store = MobileListeningStore(
-            settingsStore: settingsStore,
-            listenBrainz: client,
-            widgetSnapshotStore: snapshotStore
-        )
+        let store = makeStore(settingsStore, client, widgetSnapshotStore: snapshotStore)
 
         await store.refresh()
         await store.refreshRecommendations()
@@ -413,7 +400,7 @@ final class MobileListeningStoreTests: XCTestCase {
                 )
             )
         ]
-        let store = MobileListeningStore(settingsStore: settingsStore, listenBrainz: client)
+        let store = makeStore(settingsStore, client)
 
         await store.refreshSocial()
 
@@ -442,7 +429,7 @@ final class MobileListeningStoreTests: XCTestCase {
         let settingsStore = makeSettingsStore()
         let client = FakeMobileListenBrainzClient(settingsStore: settingsStore)
         client.validation = ListenBrainzValidation(isValid: false, username: nil, message: "Invalid token")
-        let store = MobileListeningStore(settingsStore: settingsStore, listenBrainz: client)
+        let store = makeStore(settingsStore, client)
 
         await store.connect(token: "bad-token", baseURL: URL(string: "https://lb.example")!)
 
@@ -454,7 +441,7 @@ final class MobileListeningStoreTests: XCTestCase {
     func testSubmitScrobbleBuildsListenBrainzTrackFromCandidate() async throws {
         let settingsStore = makeSettingsStore(username: "open-user", token: "token")
         let client = FakeMobileListenBrainzClient(settingsStore: settingsStore)
-        let store = MobileListeningStore(settingsStore: settingsStore, listenBrainz: client)
+        let store = makeStore(settingsStore, client)
         let listenedAt = Date(timeIntervalSince1970: 1_700_000_000)
 
         try await store.submitScrobble(
@@ -480,7 +467,7 @@ final class MobileListeningStoreTests: XCTestCase {
     func testSubmitScrobblePreservesSourceMetadata() async throws {
         let settingsStore = makeSettingsStore(username: "open-user", token: "token")
         let client = FakeMobileListenBrainzClient(settingsStore: settingsStore)
-        let store = MobileListeningStore(settingsStore: settingsStore, listenBrainz: client)
+        let store = makeStore(settingsStore, client)
 
         try await store.submitScrobble(
             MobileScrobbleCandidate(
@@ -515,7 +502,7 @@ final class MobileListeningStoreTests: XCTestCase {
     func testSubmitScrobblePreservesAppleMusicSourceMetadata() async throws {
         let settingsStore = makeSettingsStore(username: "open-user", token: "token")
         let client = FakeMobileListenBrainzClient(settingsStore: settingsStore)
-        let store = MobileListeningStore(settingsStore: settingsStore, listenBrainz: client)
+        let store = makeStore(settingsStore, client)
 
         try await store.submitScrobble(
             MobileScrobbleCandidate(
@@ -549,7 +536,7 @@ final class MobileListeningStoreTests: XCTestCase {
     func testSubmitScrobblePreservesYouTubeMusicSourceMetadata() async throws {
         let settingsStore = makeSettingsStore(username: "open-user", token: "token")
         let client = FakeMobileListenBrainzClient(settingsStore: settingsStore)
-        let store = MobileListeningStore(settingsStore: settingsStore, listenBrainz: client)
+        let store = makeStore(settingsStore, client)
 
         try await store.submitScrobble(
             MobileScrobbleCandidate(
@@ -583,7 +570,7 @@ final class MobileListeningStoreTests: XCTestCase {
     func testSubmitScrobbleRejectsDisconnectedStore() async {
         let settingsStore = makeSettingsStore()
         let client = FakeMobileListenBrainzClient(settingsStore: settingsStore)
-        let store = MobileListeningStore(settingsStore: settingsStore, listenBrainz: client)
+        let store = makeStore(settingsStore, client)
 
         do {
             try await store.submitScrobble(
@@ -601,6 +588,338 @@ final class MobileListeningStoreTests: XCTestCase {
             XCTAssertEqual(error as? MobileListeningError, .listenBrainzDisconnected)
         }
         XCTAssertTrue(client.submittedTracks.isEmpty)
+    }
+
+    // MARK: Connection
+
+    func testAFailedRefreshKeepsTheAccountConnected() async throws {
+        let settingsStore = makeSettingsStore(username: "open-user", token: "token")
+        let client = FakeMobileListenBrainzClient(settingsStore: settingsStore)
+        let store = makeStore(settingsStore, client)
+        client.recentListensError = ListenBrainzError.transport(message: "offline")
+
+        await store.refresh()
+
+        // Then the problem is shown, but nothing needs a new connection.
+        XCTAssertEqual(store.connectionState, .connected(username: "open-user"))
+        XCTAssertEqual(store.connectionIssue, "offline")
+        try await store.submitScrobble(candidate())
+        XCTAssertEqual(client.submittedTracks.count, 1)
+
+        client.recentListensError = nil
+        await store.refresh()
+        XCTAssertNil(store.connectionIssue)
+        XCTAssertEqual(client.recentListenRefreshUsernames.count, 2)
+    }
+
+    func testACancelledRefreshIsNotAnIssue() async {
+        let settingsStore = makeSettingsStore(username: "open-user", token: "token")
+        let client = FakeMobileListenBrainzClient(settingsStore: settingsStore)
+        let store = makeStore(settingsStore, client)
+        client.recentListensError = CancellationError()
+
+        await store.refresh()
+
+        XCTAssertNil(store.connectionIssue)
+        XCTAssertEqual(store.connectionState, .connected(username: "open-user"))
+    }
+
+    func testARejectedTokenAsksForReconnectionUntilListenBrainzAcceptsItAgain() async {
+        let settingsStore = makeSettingsStore(username: "open-user", token: "token")
+        let client = FakeMobileListenBrainzClient(settingsStore: settingsStore)
+        let store = makeStore(settingsStore, client)
+        client.submitError = ListenBrainzError.invalidToken
+        client.validationError = ListenBrainzError.invalidToken
+
+        try? await store.submitScrobble(candidate())
+        await store.refresh()
+        guard case .failed = store.connectionState else {
+            return XCTFail("Expected to be asked to reconnect")
+        }
+        XCTAssertTrue(store.hasStoredToken)
+
+        // When the account works again, a refresh is enough.
+        client.validationError = nil
+        client.validation = ListenBrainzValidation(isValid: true, username: "open-user", message: "ok")
+        await store.refresh()
+        XCTAssertEqual(store.connectionState, .connected(username: "open-user"))
+    }
+
+    func testAFailedReconnectionKeepsTheWorkingTokenAndAccount() async {
+        let settingsStore = makeSettingsStore(username: "open-user", token: "good")
+        let client = FakeMobileListenBrainzClient(settingsStore: settingsStore)
+        let store = makeStore(settingsStore, client)
+        client.validationError = ListenBrainzError.transport(message: "offline")
+
+        let connected = await store.connect(token: "typo", baseURL: URL(string: "https://lb.example")!)
+
+        XCTAssertFalse(connected)
+        XCTAssertEqual(settingsStore.token(), "good")
+        XCTAssertEqual(settingsStore.load().username, "open-user")
+        XCTAssertEqual(store.connectionState, .connected(username: "open-user"))
+        XCTAssertEqual(store.connectionIssue, "offline")
+    }
+
+    func testAnUnverifiedTokenIsNeverStoredWithThePreviousAccount() async {
+        let settingsStore = makeSettingsStore(username: "open-user", token: "good")
+        let client = FakeMobileListenBrainzClient(settingsStore: settingsStore)
+        let store = makeStore(settingsStore, client)
+        var usernameWhileValidating: String?? = .none
+        client.onValidate = { usernameWhileValidating = .some(settingsStore.load().username) }
+        client.validation = ListenBrainzValidation(isValid: true, username: "other", message: "ok")
+
+        await store.connect(token: "other-token", baseURL: URL(string: "https://lb.example")!)
+
+        XCTAssertEqual(usernameWhileValidating, .some(nil))
+        XCTAssertEqual(settingsStore.load().username, "other")
+    }
+
+    func testAFailedFirstConnectionLeavesNoToken() async {
+        let settingsStore = makeSettingsStore()
+        let client = FakeMobileListenBrainzClient(settingsStore: settingsStore)
+        let store = makeStore(settingsStore, client)
+        client.validationError = ListenBrainzError.invalidToken
+
+        await store.connect(token: "bad", baseURL: URL(string: "https://lb.example")!)
+
+        XCTAssertFalse(store.hasStoredToken)
+    }
+
+    func testDisconnectingWhileConnectingStaysDisconnected() async {
+        let settingsStore = makeSettingsStore()
+        let client = FakeMobileListenBrainzClient(settingsStore: settingsStore)
+        let store = makeStore(settingsStore, client)
+        client.onValidate = { await store.disconnect() }
+
+        let connected = await store.connect(token: "token", baseURL: URL(string: "https://lb.example")!)
+
+        XCTAssertFalse(connected)
+        XCTAssertEqual(store.connectionState, .disconnected)
+        XCTAssertFalse(store.hasStoredToken)
+    }
+
+    func testDisconnectingWhileRefreshingDoesNotBringTheDataBack() async {
+        let settingsStore = makeSettingsStore(username: "open-user", token: "token")
+        let client = FakeMobileListenBrainzClient(settingsStore: settingsStore)
+        client.recentListens = [listen("Otis")]
+        let store = makeStore(settingsStore, client)
+        client.onFetchListens = { await store.disconnect() }
+
+        await store.refresh()
+
+        XCTAssertEqual(store.connectionState, .disconnected)
+        XCTAssertTrue(store.recentListens.isEmpty)
+    }
+
+    func testConnectingAnotherAccountDropsThePreviousOnesData() async {
+        let settingsStore = makeSettingsStore(username: "open-user", token: "token")
+        let client = FakeMobileListenBrainzClient(settingsStore: settingsStore)
+        client.recentListens = [listen("Otis")]
+        let store = makeStore(settingsStore, client)
+        await store.refresh()
+        client.validation = ListenBrainzValidation(isValid: true, username: "other", message: "ok")
+        client.recentListensError = ListenBrainzError.transport(message: "offline")
+
+        await store.connect(token: "other-token", baseURL: URL(string: "https://lb.example")!)
+
+        XCTAssertEqual(store.connectionState, .connected(username: "other"))
+        XCTAssertTrue(store.recentListens.isEmpty)
+        XCTAssertNil(store.widgetSnapshot().recentListen)
+    }
+
+    // MARK: Listens
+
+    func testSubmitScrobbleRefusesAnotherAccountsListen() async {
+        let settingsStore = makeSettingsStore(username: "open-user", token: "token")
+        let client = FakeMobileListenBrainzClient(settingsStore: settingsStore)
+        let store = makeStore(settingsStore, client)
+
+        do {
+            try await store.submitScrobble(candidate(), for: "someone-else")
+            XCTFail("Expected the listen to be refused")
+        } catch {
+            XCTAssertEqual(error as? MobileListeningError, .listenBrainzDisconnected)
+        }
+        XCTAssertTrue(client.submittedTracks.isEmpty)
+    }
+
+    func testSubmitScrobbleRefusesAFutureDate() async {
+        let settingsStore = makeSettingsStore(username: "open-user", token: "token")
+        let client = FakeMobileListenBrainzClient(settingsStore: settingsStore)
+        let store = makeStore(settingsStore, client)
+
+        do {
+            try await store.submitScrobble(candidate(listenedAt: .now.addingTimeInterval(3_600)))
+            XCTFail("Expected the listen to be refused")
+        } catch {
+            XCTAssertEqual(error as? MobileListeningError, .futureListen)
+        }
+    }
+
+    func testSubmitScrobbleUsesTheKnownStartTime() async throws {
+        let settingsStore = makeSettingsStore(username: "open-user", token: "token")
+        let client = FakeMobileListenBrainzClient(settingsStore: settingsStore)
+        let store = makeStore(settingsStore, client)
+        let start = Date(timeIntervalSince1970: 1_700_000_000)
+
+        try await store.submitScrobble(candidate(listenedAt: start.addingTimeInterval(900), startedAt: start))
+
+        XCTAssertEqual(client.submittedTracks.first?.startedAt, start)
+    }
+
+    func testSubmittedHistoryAsksForMoreOnlyWhenTheFirstPageIsTooShort() async throws {
+        let settingsStore = makeSettingsStore(username: "open-user", token: "token")
+        let client = FakeMobileListenBrainzClient(settingsStore: settingsStore)
+        // Given 500 listens, one per minute.
+        client.recentListens = (0..<500).map { index in
+            listen("Track \(index)", at: Date(timeIntervalSince1970: 1_700_000_000 - Double(index) * 60))
+        }
+        let store = makeStore(settingsStore, client)
+
+        let recent = try await store.submittedHistory(since: Date(timeIntervalSince1970: 1_699_999_000), for: "open-user")
+        XCTAssertEqual(recent.listens.count, 100)
+
+        let older = try await store.submittedHistory(since: Date(timeIntervalSince1970: 1_600_000_000), for: "open-user")
+        XCTAssertEqual(older.listens.count, 500)
+        XCTAssertEqual(older.completeSince, .distantPast, "There is nothing older than the last page.")
+    }
+
+    // MARK: Widgets
+
+    func testLaunchingKeepsTheWidgetContentUntilNewDataArrives() async {
+        let snapshotStore = MobileWidgetSnapshotStore(defaults: InMemoryUserDefaults.make())
+        let settingsStore = makeSettingsStore(username: "open-user", token: "token")
+        let client = FakeMobileListenBrainzClient(settingsStore: settingsStore)
+        client.recentListens = [listen("Otis")]
+        await makeStore(settingsStore, client, widgetSnapshotStore: snapshotStore).refresh()
+        let saved = snapshotStore.load()
+
+        // When the next launch happens offline.
+        client.recentListensError = ListenBrainzError.transport(message: "offline")
+        await makeStore(settingsStore, client, widgetSnapshotStore: snapshotStore).refresh()
+
+        XCTAssertEqual(snapshotStore.load(), saved)
+        XCTAssertEqual(saved.recentListen?.trackName, "Otis")
+        XCTAssertEqual(saved.connectionState, .connected)
+    }
+
+    func testDisconnectingClearsTheWidgetContent() async {
+        let snapshotStore = MobileWidgetSnapshotStore(defaults: InMemoryUserDefaults.make())
+        let settingsStore = makeSettingsStore(username: "open-user", token: "token")
+        let client = FakeMobileListenBrainzClient(settingsStore: settingsStore)
+        client.recentListens = [listen("Otis")]
+        let store = makeStore(settingsStore, client, widgetSnapshotStore: snapshotStore)
+        await store.refresh()
+
+        store.disconnect()
+
+        XCTAssertNil(snapshotStore.load().recentListen)
+        XCTAssertEqual(snapshotStore.load().connectionState, .disconnected)
+    }
+
+    func testWidgetCountsOnlyTheConnectedAccountsPendingListens() {
+        let settingsStore = makeSettingsStore(username: "open-user", token: "token")
+        let client = FakeMobileListenBrainzClient(settingsStore: settingsStore)
+        let pendingStore = FakePendingStore()
+        pendingStore.items = ["open-user", "other", nil].map {
+            MobilePendingScrobble(libraryItemID: "1", candidate: candidate(), accountName: $0)
+        }
+
+        let store = makeStore(settingsStore, client, pendingScrobbleStore: pendingStore)
+
+        XCTAssertEqual(store.widgetSnapshot().pendingCount, 1)
+    }
+
+    // MARK: Requests
+
+    func testASlowerStatsRequestDoesNotReplaceANewerRange() async {
+        let settingsStore = makeSettingsStore(username: "open-user", token: "token")
+        let client = FakeMobileListenBrainzClient(settingsStore: settingsStore)
+        let store = makeStore(settingsStore, client)
+        // Given the user picks Week while Year is still loading.
+        client.onFetchStats = { range in
+            if range == .year {
+                await store.refreshStats(range: .week)
+            }
+        }
+
+        await store.refreshStats(range: .year)
+
+        XCTAssertEqual(store.statsSnapshot?.range, .week)
+        XCTAssertFalse(store.isRefreshingStats)
+    }
+
+    func testAnArtistSearchResultDoesNotTurnItsDescriptionIntoARelease() async {
+        let settingsStore = makeSettingsStore(username: "open-user", token: "token")
+        let client = FakeMobileListenBrainzClient(settingsStore: settingsStore)
+        let metadata = FakeMobileOpenMetadataClient()
+        metadata.searchResults = [
+            OpenMusicSearchResult(
+                id: "artist-1",
+                kind: .artist,
+                title: "Stereolab",
+                subtitle: nil,
+                detail: "Group - GB",
+                recordingMBID: nil,
+                artistMBID: "artist-1",
+                releaseMBID: nil,
+                imageURL: nil
+            )
+        ]
+        let store = makeStore(settingsStore, client, openMetadata: metadata)
+
+        await store.searchDiscovery(query: "stereolab", scope: .artists)
+
+        XCTAssertNil(store.searchResults.first?.seed.releaseName)
+        XCTAssertEqual(store.searchResults.first?.detail, "Group - GB")
+    }
+
+    private func candidate(
+        listenedAt: Date = Date(timeIntervalSince1970: 1_700_000_000),
+        startedAt: Date? = nil
+    ) -> MobileScrobbleCandidate {
+        MobileScrobbleCandidate(
+            title: "Track",
+            artist: "Artist",
+            album: nil,
+            duration: 180,
+            listenedAt: listenedAt,
+            startedAt: startedAt,
+            source: "Test"
+        )
+    }
+
+    private func listen(_ title: String, at date: Date = Date(timeIntervalSince1970: 1_700_000_000)) -> ListenBrainzListen {
+        ListenBrainzListen(
+            id: title,
+            trackName: title,
+            artistName: "Artist",
+            releaseName: nil,
+            listenedAt: date,
+            recordingMBID: nil,
+            recordingMSID: nil,
+            artistMBID: nil,
+            releaseMBID: nil
+        )
+    }
+
+    /// Never touches the app group or the queue of the Mac running the tests.
+    private func makeStore(
+        _ settingsStore: ListenBrainzSettingsStore,
+        _ client: FakeMobileListenBrainzClient,
+        openMetadata: MobileOpenMetadataClient = FakeMobileOpenMetadataClient(),
+        widgetSnapshotStore: MobileWidgetSnapshotStore = MobileWidgetSnapshotStore(defaults: InMemoryUserDefaults.make()),
+        pendingScrobbleStore: MobilePendingScrobbleStoring = FakePendingStore(),
+        automaticallyHydratesArtwork: Bool = false
+    ) -> MobileListeningStore {
+        MobileListeningStore(
+            settingsStore: settingsStore,
+            listenBrainz: client,
+            openMetadata: openMetadata,
+            widgetSnapshotStore: widgetSnapshotStore,
+            pendingScrobbleStore: pendingScrobbleStore,
+            automaticallyHydratesArtwork: automaticallyHydratesArtwork
+        )
     }
 
     private func makeSettingsStore(username: String? = nil, token: String? = nil) -> ListenBrainzSettingsStore {
@@ -654,6 +973,12 @@ private final class FakeMobileListenBrainzClient: MobileListenBrainzClient {
     var pinnedRecordingMSIDs: [String] = []
     var unpinCurrentCount = 0
     var didClear = false
+    var validationError: Error?
+    var recentListensError: Error?
+    var submitError: Error?
+    var onValidate: (() async -> Void)?
+    var onFetchListens: (() async -> Void)?
+    var onFetchStats: ((ListenBrainzStatsRange) async -> Void)?
 
     init(settingsStore: ListenBrainzSettingsStore) {
         self.settingsStore = settingsStore
@@ -670,15 +995,23 @@ private final class FakeMobileListenBrainzClient: MobileListenBrainzClient {
 
     func clear() {
         didClear = true
+        var settings = settingsStore.load()
+        settings.isEnabled = false
+        settings.username = nil
+        settingsStore.save(settings)
         settingsStore.clearToken()
     }
 
     func validate() async throws -> ListenBrainzValidation {
-        validation
+        await onValidate?()
+        if let validationError { throw validationError }
+        return validation
     }
 
     func fetchRecentListens(username: String, count: Int) async throws -> [ListenBrainzListen] {
         recentListenRefreshUsernames.append(username)
+        await onFetchListens?()
+        if let recentListensError { throw recentListensError }
         return Array(recentListens.prefix(count))
     }
 
@@ -722,6 +1055,7 @@ private final class FakeMobileListenBrainzClient: MobileListenBrainzClient {
 
     func fetchStatsSnapshot(username: String, range: ListenBrainzStatsRange, count: Int) async throws -> ListenBrainzStatsSnapshot {
         statsRefreshes.append((username: username, range: range))
+        await onFetchStats?(range)
         if let statsSnapshot {
             return statsSnapshot
         }
@@ -775,6 +1109,7 @@ private final class FakeMobileListenBrainzClient: MobileListenBrainzClient {
     }
 
     func submitListen(_ track: Track) async throws {
+        if let submitError { throw submitError }
         submittedTracks.append(track)
     }
 }

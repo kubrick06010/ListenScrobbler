@@ -28,6 +28,12 @@ struct MobileHomeView: View {
                 .padding(.vertical, 8)
                 .accessibilityElement(children: .combine)
                 .accessibilityLabel("ListenScrobbler, \(listeningStore.connectionState.statusText)")
+
+                if let issue = listeningStore.connectionIssue {
+                    Label(issue, systemImage: "exclamationmark.triangle")
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                }
             }
 
             if let pin = listeningStore.currentPin {

@@ -136,23 +136,17 @@ struct SubmitManualScrobbleIntent: AppIntent {
     @Parameter(title: "Album")
     var album: String?
 
-    @Parameter(title: "Duration Minutes")
+    @Parameter(title: "Duration Minutes", default: 3)
     var durationMinutes: Int
 
-    @Parameter(title: "Duration Seconds")
+    @Parameter(title: "Duration Seconds", default: 0)
     var durationSeconds: Int
 
     @Parameter(title: "Listened At")
     var listenedAt: Date?
 
-    init() {
-        trackTitle = ""
-        artist = ""
-        album = nil
-        durationMinutes = 3
-        durationSeconds = 0
-        listenedAt = nil
-    }
+    // Leaves the title and artist unset so that Siri asks for them.
+    init() {}
 
     init(
         trackTitle: String,
@@ -197,6 +191,7 @@ struct SubmitManualScrobbleIntent: AppIntent {
             )
         )
         await store.refresh()
+        WidgetCenter.shared.reloadAllTimelines()
 
         return .result(dialog: "Submitted \(title) to ListenBrainz.")
     }
@@ -211,16 +206,13 @@ struct RepeatRecentListenIntent: AppIntent {
     static let description = IntentDescription("Submit the latest ListenBrainz listen again with ListenScrobbler source metadata.")
     static let openAppWhenRun = false
 
-    @Parameter(title: "Duration Minutes")
+    @Parameter(title: "Duration Minutes", default: 3)
     var durationMinutes: Int
 
-    @Parameter(title: "Duration Seconds")
+    @Parameter(title: "Duration Seconds", default: 0)
     var durationSeconds: Int
 
-    init() {
-        durationMinutes = 3
-        durationSeconds = 0
-    }
+    init() {}
 
     init(durationMinutes: Int = 3, durationSeconds: Int = 0) {
         self.durationMinutes = durationMinutes
@@ -254,6 +246,7 @@ struct RepeatRecentListenIntent: AppIntent {
             )
         )
         await store.refresh()
+        WidgetCenter.shared.reloadAllTimelines()
 
         return .result(dialog: "Repeated \(listen.trackName) to ListenBrainz.")
     }
