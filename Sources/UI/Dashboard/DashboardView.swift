@@ -115,7 +115,8 @@ struct DashboardView: View {
         ArtistExperienceData(
             artist: scrobbleService.currentArtistDetails,
             openDetails: scrobbleService.currentOpenEntityDetails,
-            enrichment: scrobbleService.currentOpenEnrichment
+            enrichment: scrobbleService.currentOpenEnrichment,
+            playerArtistName: scrobbleService.currentTrack?.artist
         )
     }
 
