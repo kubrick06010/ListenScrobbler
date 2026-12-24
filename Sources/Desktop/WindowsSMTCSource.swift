@@ -39,14 +39,29 @@ enum WindowsSMTCSource {
     $propertiesType = [Windows.Media.Control.GlobalSystemMediaTransportControlsSessionMediaProperties]
     $manager = Await ($managerType::RequestAsync()) $managerType
     $lastKey = $null
+    $unsettled = 0
     while ($true) {
         $fields = @('Stopped', '', '', '', '', '', '')
+        $transient = $false
         try {
             $session = $manager.GetCurrentSession()
+            # The current session can be a paused one while another one plays.
+            try {
+                foreach ($candidate in @($session) + @($manager.GetSessions())) {
+                    if ($null -eq $candidate) { continue }
+                    $candidateStatus = [string] $candidate.GetPlaybackInfo().PlaybackStatus
+                    if ($candidateStatus -eq 'Playing') { $session = $candidate; break }
+                }
+            } catch {
+                # Keep the current session.
+            }
             if ($null -ne $session) {
                 $properties = Await ($session.TryGetMediaPropertiesAsync()) $propertiesType
                 $status = [string] $session.GetPlaybackInfo().PlaybackStatus
-                if ($status -ne 'Playing' -and $status -ne 'Paused') { $status = 'Stopped' }
+                if ($status -ne 'Playing' -and $status -ne 'Paused') {
+                    $transient = ($status -eq 'Changing') -or ($status -eq 'Opened')
+                    $status = 'Stopped'
+                }
                 $timeline = $session.GetTimelineProperties()
                 $length = [long] (($timeline.EndTime - $timeline.StartTime).Ticks / 10)
                 $fields = @(
@@ -60,7 +75,15 @@ enum WindowsSMTCSource {
                 )
             }
         } catch {
-            # Sessions can disappear mid-query; report and keep polling.
+            # Sessions can disappear mid-query; keep polling.
+            $transient = $true
+        }
+        # Reporting a stop between two tracks, or after one failed query, would
+        # make the same track start twice. It is a stop if it lasts.
+        if ($transient) { $unsettled++ } else { $unsettled = 0 }
+        if ($transient -and $unsettled -lt 5) {
+            Start-Sleep -Milliseconds 1000
+            continue
         }
         $key = ($fields[0..5] -join "`t")
         if ($key -ne $lastKey) {
@@ -100,7 +123,10 @@ enum WindowsSMTCSource {
                 "-WindowStyle", "Hidden",
                 "-EncodedCommand", encodedScript,
             ],
-            displayName: displayName(forAppUserModelID:)
+            displayName: displayName(forAppUserModelID:),
+            // The helper prefers a session that is playing, so if it reports a
+            // silent one, nothing else plays.
+            isStillPlaying: { _ in false }
         )
     }
 

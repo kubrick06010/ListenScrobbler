@@ -160,6 +160,10 @@ final class WindowsSMTCSourceTests: XCTestCase {
         XCTAssertTrue(WindowsSMTCSource.make(powershell: url).arguments.contains("-EncodedCommand"))
     }
 
+    func testSilentSessionMeansThatNothingPlays() {
+        XCTAssertFalse(WindowsSMTCSource.make().isStillPlaying("Spotify.exe"))
+    }
+
     /// SMTC lines end in CRLF and carry 100 ns ticks converted to µs.
     func testSnapshotFromHelperOutput() throws {
         let line = "Playing\tSpotify.exe\tDaft Punk\tInstant Crush\tRandom Access Memories\t337000000\t1500000\r\n"
