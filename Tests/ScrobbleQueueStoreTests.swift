@@ -265,7 +265,7 @@ final class ScrobbleQueueStoreTests: XCTestCase {
         XCTAssertEqual(accountsStore.load()?.key, "secret")
         XCTAssertEqual(
             try FileManager.default.contentsOfDirectory(atPath: folder.path).sorted(),
-            ["accounts.json", "scrobble-queue.json"],
+            ["accounts.json", "counted-listens.json.lock", "scrobble-queue.json"],
             "No temporary files may stay behind."
         )
     }
@@ -286,6 +286,27 @@ final class ScrobbleQueueStoreTests: XCTestCase {
         }
 
         XCTAssertEqual(claims, 1)
+    }
+
+    func testCopiesOfTheAppKeepEachOthersListens() {
+        func job(_ title: String) -> ScrobbleSubmissionJob {
+            ScrobbleSubmissionJob(backend: .listenBrainz, track: makeTrack(title: title, startedAt: Date(timeIntervalSince1970: 1_700_000_000)))
+        }
+        func titles() -> [String] { ScrobbleQueueStore(appSupportRoot: tempRoot).loadJobs().map(\.track.title).sorted() }
+        let first = ScrobbleQueueStore(appSupportRoot: tempRoot)
+        first.saveJobs([job("Shared")])
+        let second = ScrobbleQueueStore(appSupportRoot: tempRoot)
+        XCTAssertEqual(second.loadJobs().count, 1)
+
+        first.saveJobs([job("Shared"), job("One")])
+        second.saveJobs([job("Shared"), job("Two")])
+        XCTAssertEqual(titles(), ["One", "Shared", "Two"])
+
+        // Sent by the second copy: it must not come back from the file.
+        second.saveJobs([])
+        XCTAssertEqual(titles(), ["One"])
+        first.saveJobs([])
+        XCTAssertEqual(titles(), [])
     }
 
     func testReplaysOtherTracksAndOtherPlayersAreSeparateListens() {

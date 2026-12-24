@@ -3,6 +3,28 @@ import XCTest
 
 final class PlayerNormalizationTests: XCTestCase {
     @MainActor
+    func testPlayingSomethingWithoutAnArtistEndsTheTrackBefore() {
+        let info: [AnyHashable: Any] = ["Player State": "Playing", "Name": "Episode 12", "Total Time": 1_800_000]
+        guard case .stopped("Apple Music")? = PlayerNotificationNormalizer.event(from: info, sourceApp: "Apple Music", fallback: nil) else {
+            return XCTFail("The previous track is no longer playing")
+        }
+        XCTAssertNil(PlayerNotificationNormalizer.event(from: ["Name": "Episode 12"], sourceApp: "Apple Music", fallback: nil))
+    }
+
+    func testThePositionComesFromTheNotificationOrTheLookup() {
+        var info: [AnyHashable: Any] = ["Player State": "Playing", "Name": "One", "Artist": "A", "Playback Position": 12.5]
+        let lookup = PlayerMetadata(title: "One", artist: "A", album: nil, duration: 200, playbackPosition: 30)
+        func position(_ fallback: PlayerMetadata?) -> TimeInterval? {
+            guard case let .playing(_, position)? = PlayerNotificationNormalizer.event(from: info, sourceApp: "Spotify", fallback: fallback) else { return nil }
+            return position
+        }
+        XCTAssertEqual(position(lookup), 12.5)
+        info["Playback Position"] = nil
+        XCTAssertEqual(position(lookup), 30)
+        XCTAssertNil(position(nil))
+        XCTAssertNil(position(PlayerMetadata(title: "Two", artist: "A", album: nil, duration: 200, playbackPosition: 30)))
+    }
+
     func testMonitorDetectsAlreadyPlayingTrackAtStartup() async throws {
         let provider = StaticMetadataProvider(
             metadata: PlayerMetadata(
@@ -21,7 +43,7 @@ final class PlayerNormalizationTests: XCTestCase {
         )
         var detectedTrack: Track?
         monitor.onEvent = { event in
-            if case let .trackStarted(track) = event {
+            if let track = event.startedTrack {
                 detectedTrack = track
             }
         }
@@ -87,7 +109,7 @@ final class PlayerNormalizationTests: XCTestCase {
             now: { fixedDate }
         )
 
-        guard case let .trackStarted(track)? = event else {
+        guard let track = event?.startedTrack else {
             return XCTFail("Expected trackStarted event")
         }
         XCTAssertEqual(track.title, "Everlong")
@@ -115,7 +137,7 @@ final class PlayerNormalizationTests: XCTestCase {
             metadataProvider: fallback
         )
 
-        guard case let .trackStarted(track)? = event else {
+        guard let track = event?.startedTrack else {
             return XCTFail("Expected fallback trackStarted event")
         }
         XCTAssertEqual(track.title, "Fallback Track")
@@ -179,7 +201,7 @@ final class PlayerNormalizationTests: XCTestCase {
             )
         )
 
-        guard case let .trackStarted(track)? = event else {
+        guard let track = event?.startedTrack else {
             return XCTFail("Expected trackStarted event")
         }
         XCTAssertEqual(track.title, "First")
@@ -236,5 +258,14 @@ private struct StaticMetadataProvider: PlayerMetadataProviding {
     func fetchMetadata(for sourceApp: String) -> PlayerMetadata? {
         _ = sourceApp
         return metadata
+    }
+}
+
+extension PlayerEvent {
+    var startedTrack: Track? {
+        switch self {
+        case let .trackStarted(track), let .playing(track, _): return track
+        default: return nil
+        }
     }
 }

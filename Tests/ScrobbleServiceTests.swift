@@ -127,6 +127,35 @@ final class ScrobbleServiceTests: XCTestCase {
     }
 
     @MainActor
+    func testThePositionTellsAReplayFromAResumeAndAJump() async {
+        // Given a 60s track (threshold 30s) that has played for 18s.
+        func service(paused: Bool, position: TimeInterval, playedFor: TimeInterval = 18) async -> (kept: Bool, elapsed: TimeInterval) {
+            let monitor = TestMonitor()
+            let service = makePlaybackService(monitor: monitor)
+            let original = makePlayback(playedFor: playedFor)
+            monitor.emit(.trackStarted(original))
+            if paused { monitor.emit(.paused()) }
+            await settlePlayerEvents()
+            monitor.emit(.playing(makePlayback(playedFor: 0), position: position))
+            await settlePlayerEvents()
+            return (service.currentTrack?.id == original.id, service.elapsedForCurrentTrack)
+        }
+
+        let replayed = await service(paused: true, position: 0.2)
+        XCTAssertFalse(replayed.kept, "Played again from the start.")
+        XCTAssertLessThan(replayed.elapsed, 5)
+        let restarted = await service(paused: false, position: 0.2)
+        XCTAssertFalse(restarted.kept)
+        let resumed = await service(paused: true, position: 18)
+        XCTAssertTrue(resumed.kept)
+        XCTAssertGreaterThanOrEqual(resumed.elapsed, 18)
+        let jumped = await service(paused: false, position: 40)
+        XCTAssertTrue(jumped.kept)
+        let early = await service(paused: true, position: 3, playedFor: 3)
+        XCTAssertTrue(early.kept)
+    }
+
+    @MainActor
     func testPlayingNotificationAfterPauseContinuesTheSameListen() async throws {
         // Given a 60s track (threshold 30s) that has played for 18s and is paused.
         let monitor = TestMonitor()
@@ -1361,6 +1390,32 @@ final class ScrobbleServiceTests: XCTestCase {
         await service.submitQueued()
         XCTAssertEqual(submittedListens(), ["Token other-token Other's", "Token test-token Tester's"])
         XCTAssertTrue(service.queuedSubmissionJobs.isEmpty)
+    }
+
+    @MainActor
+    func testServersThatCannotCheckTokensStillGetTheListens() async {
+        for (status, body, isSent) in [
+            (404, #"{"error":"Not Found"}"#, true), (405, "", true), (501, #"{"message":"No"}"#, true),
+            (200, "OK", true), (500, "", false)
+        ] {
+            let session = makeMockedSession { request in
+                let isCheck = request.url?.path == "/1/validate-token"
+                let response = HTTPURLResponse(url: request.url!, statusCode: isCheck ? status : 200, httpVersion: nil, headerFields: nil)!
+                return (response, Data((isCheck ? body : #"{"status":"ok"}"#).utf8))
+            }
+            let listenBrainz = configuredListenBrainzService(urlSession: session)
+            var settings = listenBrainz.settings
+            settings.baseURL = URL(string: "https://listens.example.test")!
+            settings.username = nil
+            try? listenBrainz.update(settings: settings, token: nil)
+            let queueStore = InMemoryQueueStore()
+            queueStore.saveJobs([ScrobbleSubmissionJob(backend: .listenBrainz, track: makeTrack(duration: 180))])
+            let service = makeQueueService(
+                api: signedOutAPI(), listenBrainz: listenBrainz, queueStore: queueStore, sleepLatch: SleepLatch()
+            )
+            await service.submitQueued()
+            XCTAssertEqual(queueStore.loadJobs().isEmpty, isSent, "\(status) \(body)")
+        }
     }
 
     @MainActor

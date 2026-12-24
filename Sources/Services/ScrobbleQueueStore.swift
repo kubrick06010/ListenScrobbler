@@ -174,6 +174,9 @@ final class ScrobbleQueueStore: ScrobbleQueueStoring {
     /// so it must not be overwritten.
     private var needsRescue = false
     private var isSavingBlocked = false
+    /// Every listen this copy of the app has read or written. Others in the
+    /// file were added by another running copy.
+    private var knownFingerprints: Set<String> = []
 
     init(fileManager: FileManager = .default, appSupportRoot: URL? = nil) {
         self.fileManager = fileManager
@@ -222,7 +225,9 @@ final class ScrobbleQueueStore: ScrobbleQueueStoring {
         if queue == nil || queue?.unreadableCount != 0 {
             needsRescue = !keepUnreadableCopy(of: data)
         }
-        return (queue?.jobs ?? []).map(\.persistableJob)
+        let jobs = (queue?.jobs ?? []).map(\.persistableJob)
+        knownFingerprints.formUnion(jobs.map(\.fingerprint))
+        return jobs
     }
 
     func saveJobs(_ jobs: [ScrobbleSubmissionJob]) {
@@ -231,8 +236,17 @@ final class ScrobbleQueueStore: ScrobbleQueueStoring {
             return
         }
         needsRescue = false
+        let lock = lockCountedListens()
+        defer { lock.map { _ = close($0) } }
+        knownFingerprints.formUnion(jobs.map(\.fingerprint))
+        let jobsOfOtherCopies = (try? Data(contentsOf: queueFileURL))
+            .flatMap(QueueFileEntry.decodeQueue)?.jobs
+            .filter { !knownFingerprints.contains($0.fingerprint) } ?? []
         do {
-            try OwnerOnlyFile.write(JSONEncoder().encode(jobs.map(\.persistableJob)), to: queueFileURL)
+            try OwnerOnlyFile.write(
+                JSONEncoder().encode((jobs + jobsOfOtherCopies).map(\.persistableJob)),
+                to: queueFileURL
+            )
             isSavingBlocked = false
         } catch {
             isSavingBlocked = true
@@ -296,15 +310,8 @@ final class ScrobbleQueueStore: ScrobbleQueueStoring {
         // Two copies of the app reach the threshold at the same moment, so the
         // check and the update must be one step across processes. If that is
         // not possible, a duplicate is better than a lost listen.
-        let lock = open(countedListensFileURL.path + ".lock", O_RDWR | O_CREAT | O_CLOEXEC, 0o600)
-        guard lock >= 0 else { return true }
+        guard let lock = lockCountedListens() else { return true }
         defer { close(lock) }
-        var attemptsLeft = 25
-        while flock(lock, LOCK_EX | LOCK_NB) != 0 {
-            attemptsLeft -= 1
-            guard attemptsLeft > 0 else { return true }
-            usleep(10_000)
-        }
 
         // Music.app posts both its own and the legacy iTunes notification.
         let player = track.sourceApp == "iTunes" ? "Apple Music" : track.sourceApp ?? ""
@@ -321,6 +328,22 @@ final class ScrobbleQueueStore: ScrobbleQueueStoring {
             try? OwnerOnlyFile.write(data, to: countedListensFileURL)
         }
         return true
+    }
+
+    /// Keeps other copies of the app out until the returned file is closed.
+    private func lockCountedListens() -> Int32? {
+        let lock = open(countedListensFileURL.path + ".lock", O_RDWR | O_CREAT | O_CLOEXEC, 0o600)
+        guard lock >= 0 else { return nil }
+        var attemptsLeft = 25
+        while flock(lock, LOCK_EX | LOCK_NB) != 0 {
+            attemptsLeft -= 1
+            guard attemptsLeft > 0 else {
+                close(lock)
+                return nil
+            }
+            usleep(10_000)
+        }
+        return lock
     }
 
     // MARK: - Migration

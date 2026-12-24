@@ -5,6 +5,8 @@ import AppKit
 
 enum PlayerEvent {
     case trackStarted(Track)
+    /// As `trackStarted`, when the player also says how far into the track it is.
+    case playing(Track, position: TimeInterval)
     /// `sourceApp` is the player that paused or stopped, as in
     /// `Track.sourceApp`: it need not be the one that is being counted.
     case paused(sourceApp: String? = nil)
@@ -62,7 +64,8 @@ final class PlayerEventSequencer {
     }
 
     private var slots: [Slot] = []
-    private var reportCount = 0
+    private var playingReports = 0
+    private var reportsBySource: [String: Int] = [:]
     private let lookupTimeout: TimeInterval
     // NSAppleScript may run off the main thread as long as each script stays on
     // one thread at a time (AppleScript Release Notes for OS X 10.6).
@@ -74,16 +77,18 @@ final class PlayerEventSequencer {
         self.lookupTimeout = lookupTimeout
     }
 
-    func report(_ deliver: @escaping () -> Void) {
-        fill(reserveSlot(), with: deliver)
+    func report(from source: String = "", isPlaying: Bool = true, _ deliver: @escaping () -> Void) {
+        fill(reserveSlot(source: source, isPlaying: isPlaying), with: deliver)
     }
 
     /// `deliver` gets `nil` when the lookup does not finish in time.
     func report<Result>(
+        from source: String = "",
+        isPlaying: Bool = true,
         after lookup: @escaping () -> Result,
         deliver: @escaping (Result?) -> Void
     ) {
-        let slot = reserveSlot()
+        let slot = reserveSlot(source: source, isPlaying: isPlaying)
         let deadline = DispatchTime.now() + lookupTimeout
         lookupQueue.async {
             guard DispatchTime.now() < deadline else { return }
@@ -98,24 +103,31 @@ final class PlayerEventSequencer {
     }
 
     /// Looks up what is playing now without holding back any reported event.
-    /// `isCurrent` is false when a player reported something in the meantime.
+    /// `isCurrent` is false when this player reported something in the meantime
+    /// or another one started to play.
     func snapshot<Result>(
+        of source: String = "",
         _ lookup: @escaping () -> Result,
         deliver: @escaping (_ result: Result, _ isCurrent: Bool) -> Void
     ) {
-        let reportCount = reportCount
+        let playingReports = playingReports
+        let sourceReports = reportsBySource[source]
         lookupQueue.async {
             let result = lookup()
             DispatchQueue.main.async {
-                deliver(result, reportCount == self.reportCount)
+                deliver(
+                    result,
+                    playingReports == self.playingReports && sourceReports == self.reportsBySource[source]
+                )
             }
         }
     }
 
-    private func reserveSlot() -> Slot {
+    private func reserveSlot(source: String, isPlaying: Bool) -> Slot {
         let slot = Slot()
         slots.append(slot)
-        reportCount += 1
+        reportsBySource[source, default: 0] += 1
+        if isPlaying { playingReports += 1 }
         return slot
     }
 
@@ -147,6 +159,7 @@ final class DistributedPlayerMonitor: PlayerMonitor {
     private var isStarted = false
     private var startID = 0
     private var isAutomationDenied = false
+    private var lastTitle: String?
 
     init(
         notificationName: String,
@@ -186,7 +199,7 @@ final class DistributedPlayerMonitor: PlayerMonitor {
 
         let sourceApp = sourceApp
         let startID = startID
-        sequencer.snapshot {
+        sequencer.snapshot(of: sourceApp) {
             (
                 track: metadataProvider.fetchMetadata(for: sourceApp).flatMap {
                     Self.track(alreadyPlaying: $0, sourceApp: sourceApp)
@@ -250,18 +263,24 @@ final class DistributedPlayerMonitor: PlayerMonitor {
 
         let receivedAt = Date()
         let startID = startID
+        let isPlaying = PlayerNotificationNormalizer.isPlaying(info)
+        // The same title again is a resume, a jump or a replay. Only the
+        // position tells them apart, and Music leaves it out.
+        let title = PlayerNotificationNormalizer.title(from: info)
+        let needsPosition = isPlaying && title != nil && title == lastTitle
+        if let title { lastTitle = title }
         guard
             let metadataProvider,
-            PlayerNotificationNormalizer.needsMetadataLookup(for: info, sourceApp: sourceApp)
+            needsPosition || PlayerNotificationNormalizer.needsMetadataLookup(for: info, sourceApp: sourceApp)
         else {
-            sequencer.report { [weak self] in
+            sequencer.report(from: sourceApp, isPlaying: isPlaying) { [weak self] in
                 self?.deliver(info, fallback: nil, receivedAt: receivedAt, startID: startID)
             }
             return
         }
 
         let sourceApp = sourceApp
-        sequencer.report {
+        sequencer.report(from: sourceApp, isPlaying: isPlaying) {
             (
                 metadata: metadataProvider.fetchMetadata(for: sourceApp),
                 isDenied: metadataProvider.isAutomationDenied(for: sourceApp)

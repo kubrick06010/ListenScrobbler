@@ -268,6 +268,8 @@ enum ListenBrainzError: LocalizedError, Equatable {
     case missingToken
     case invalidToken
     case invalidResponse
+    /// The server has no way to tell whose token this is.
+    case cannotCheckToken
     case rateLimited(retryAfter: TimeInterval?)
     case api(message: String)
     case transport(message: String)
@@ -278,7 +280,7 @@ enum ListenBrainzError: LocalizedError, Equatable {
             return AppLocalization.string("ListenBrainz token is missing.")
         case .invalidToken:
             return AppLocalization.string("ListenBrainz token is invalid.")
-        case .invalidResponse:
+        case .invalidResponse, .cannotCheckToken:
             return AppLocalization.string("Unexpected response from ListenBrainz.")
         case let .rateLimited(retryAfter):
             if let retryAfter {
@@ -562,8 +564,16 @@ final class ListenBrainzService {
         request.setValue("Token \(token)", forHTTPHeaderField: "Authorization")
 
         let (data, response) = try await data(for: request)
-        try validateHTTP(response: response, data: data)
-        let decoded = try JSONDecoder().decode(ValidateTokenResponse.self, from: data)
+        if let failure = requestFailure(response: response, data: data) {
+            let isUnsupported = [404, 405, 501].contains(failure.statusCode ?? 0)
+            throw isUnsupported ? ListenBrainzError.cannotCheckToken : failure.error
+        }
+        guard let decoded = try? JSONDecoder().decode(ValidateTokenResponse.self, from: data) else {
+            // From ListenBrainz itself this can only be a page of the network,
+            // such as a hotel login. Compatible servers may answer their own way.
+            let isListenBrainz = baseURL.host?.lowercased() == ListenBrainzSettings.default.baseURL.host
+            throw isListenBrainz ? ListenBrainzError.invalidResponse : ListenBrainzError.cannotCheckToken
+        }
         guard decoded.valid else {
             throw ListenBrainzError.invalidToken
         }

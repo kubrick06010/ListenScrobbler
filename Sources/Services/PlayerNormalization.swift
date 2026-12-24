@@ -48,6 +48,10 @@ enum PlayerNotificationNormalizer {
         return event(from: info, sourceApp: sourceApp, fallback: fallback, now: now)
     }
 
+    static func isPlaying(_ info: [AnyHashable: Any]) -> Bool {
+        normalizedState(from: info) == .playing
+    }
+
     /// Whether asking the player could add something the notification lacks.
     /// Only Spotify exposes an artwork URL, so its absence is no reason to ask
     /// Apple Music.
@@ -97,22 +101,25 @@ enum PlayerNotificationNormalizer {
         }
 
         guard !title.isEmpty, !artist.isEmpty else {
-            return nil
+            // A podcast, a stream or an untagged file plays now, so whatever
+            // this player played before is over.
+            return state == .playing ? .stopped(sourceApp: sourceApp) : nil
         }
 
         // "Playing" is sent for new tracks, resumes and replays alike. This type is
         // stateless, so ScrobbleService decides which one it is.
-        return .trackStarted(
-            Track(
-                title: title,
-                artist: artist,
-                album: album,
-                duration: duration,
-                startedAt: now(),
-                sourceApp: sourceApp,
-                artworkURL: artworkURL
-            )
+        let track = Track(
+            title: title,
+            artist: artist,
+            album: album,
+            duration: duration,
+            startedAt: now(),
+            sourceApp: sourceApp,
+            artworkURL: artworkURL
         )
+        let position = position(from: info)
+            ?? fallback.flatMap { $0.title == title ? $0.playbackPosition : nil }
+        return position.map { .playing(track, position: $0) } ?? .trackStarted(track)
     }
 
     private enum State {
@@ -120,6 +127,17 @@ enum PlayerNotificationNormalizer {
         case paused
         case stopped
         case unknown
+    }
+
+    static func title(from info: [AnyHashable: Any]) -> String? {
+        firstString(in: info, keys: ["Name", "Track Name", "itemName", "title"])
+    }
+
+    /// Only Spotify reports it, in seconds.
+    private static func position(from info: [AnyHashable: Any]) -> TimeInterval? {
+        let seconds = (info["Playback Position"] as? NSNumber)?.doubleValue
+            ?? (info["Playback Position"] as? String).flatMap(Double.init)
+        return seconds.flatMap { $0.isFinite && $0 >= 0 ? $0 : nil }
     }
 
     private static func normalizedState(from info: [AnyHashable: Any]) -> State {
@@ -134,10 +152,6 @@ enum PlayerNotificationNormalizer {
         default:
             return .unknown
         }
-    }
-
-    private static func title(from info: [AnyHashable: Any]) -> String? {
-        firstString(in: info, keys: ["Name", "Track Name", "itemName", "title"])
     }
 
     private static func artist(from info: [AnyHashable: Any]) -> String? {

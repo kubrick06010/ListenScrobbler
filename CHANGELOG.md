@@ -28,6 +28,10 @@
   are measured correctly.
 - Changing item, range, or account quickly no longer shows data from the
   previous one, and leaving a page is not reported as an error.
+- Playing a paused track again from the start counts as a new listen, and jumping
+  within a track does not. A track followed by a podcast or stream is no longer
+  counted as if it had kept playing.
+- Two running copies of the app no longer drop each other's queued listens.
 - Charts use the correct dates, show one period, and label all-time totals.
 - Social no longer crashes on duplicate artists, and playlists can be created
   from recommendations. They are private by default.
@@ -35,6 +39,7 @@
   proxy sends nothing.
 - iOS keeps working after a failed refresh, keeps the current token until a new
   one is verified, and skips listens that are already on ListenBrainz.
+- Listens that iOS saved without their account can be sent or deleted.
 - iOS widgets are readable in dark mode and refresh after account changes.
 - An invalid ListenBrainz token pauses submissions until it is replaced.
 - MusicBrainz requests are limited to one per second and retried after a 503.

@@ -2575,7 +2575,9 @@ final class ScrobbleService: ObservableObject {
         }
         switch event {
         case let .trackStarted(track):
-            handleTrackStarted(track)
+            handleTrackStarted(track, position: nil)
+        case let .playing(track, position):
+            handleTrackStarted(track, position: position)
         case let .paused(sourceApp):
             guard concernsCurrentTrack(sourceApp) else { return }
             handlePaused()
@@ -2593,15 +2595,16 @@ final class ScrobbleService: ObservableObject {
         return canonicalPlayerName(sourceApp) == canonicalPlayerName(currentApp)
     }
 
-    private func handleTrackStarted(_ track: Track) {
+    private func handleTrackStarted(_ track: Track, position: TimeInterval?) {
         // Players send the same "Playing" notification for a new track, a resume
         // and a replay, so only the playback state here can tell them apart.
-        if let currentTrack, isSamePlayback(currentTrack, track), !hasPlayedThrough(currentTrack) {
+        if let currentTrack, isSamePlayback(currentTrack, track),
+           !hasPlayedThrough(currentTrack), !isBackAtTheBeginning(position) {
             if playbackState == "Paused" {
                 handleResumed()
                 return
             }
-            if playbackState == "Playing", isDuplicatePlaybackStart() {
+            if playbackState == "Playing", isDuplicatePlaybackStart() || (position ?? 0) > 5 {
                 return
             }
         }
@@ -2688,11 +2691,18 @@ final class ScrobbleService: ObservableObject {
     /// last seconds of a very short track does not discard an unearned listen.
     private func hasPlayedThrough(_ track: Track) -> Bool {
         let endTolerance: TimeInterval = 3
-        var played = accumulatedPlayTime
-        if let currentTrackStart {
-            played += max(0, playbackClock() - currentTrackStart)
-        }
-        return played >= max(threshold(for: track), track.duration - endTolerance)
+        return playedTime >= max(threshold(for: track), track.duration - endTolerance)
+    }
+
+    /// The player says that the track starts, though some of it was heard: it
+    /// is played again.
+    private func isBackAtTheBeginning(_ position: TimeInterval?) -> Bool {
+        guard let position else { return false }
+        return position <= 5 && playedTime > 10
+    }
+
+    private var playedTime: TimeInterval {
+        accumulatedPlayTime + (currentTrackStart.map { max(0, playbackClock() - $0) } ?? 0)
     }
 
     /// Whether a repeated "Playing" is close enough to the last start or resume
@@ -4162,8 +4172,7 @@ final class ScrobbleService: ObservableObject {
             refreshListenBrainzState()
         } catch {
             guard !isCancellation(error), credentials == listenBrainzCredentials else { return }
-            // `ListenBrainzError` mentions the status only in this message.
-            if [404, 405].contains(where: { error as? ListenBrainzError == .api(message: "ListenBrainz returned HTTP \($0).") }) {
+            if error as? ListenBrainzError == .cannotCheckToken {
                 // A compatible server that takes listens but not this question.
                 handleIdentified(username: nil, credentials: credentials)
                 return

@@ -71,6 +71,37 @@ final class PlayerMonitorTests: XCTestCase {
     }
 
     @MainActor
+    func testMusicIsAskedForThePositionOnlyWhenATitleRepeats() async throws {
+        let provider = ScriptedMetadataProvider()
+        let recorder = EventRecorder()
+        let music = makeMonitor("Apple Music", provider, PlayerEventSequencer(), recorder)
+        music.handle(playing("One", key: "Total Time"))
+        music.handle(playing("Two", key: "Total Time"))
+        try await waitUntil { recorder.events.count == 2 }
+        XCTAssertEqual(provider.requests, [])
+        music.handle(["Player State": "Paused"])
+        music.handle(playing("Two", key: "Total Time"))
+        try await waitUntil { recorder.events.count == 4 }
+        XCTAssertEqual(provider.requests, ["Apple Music"])
+        music.stop()
+    }
+
+    @MainActor
+    func testAPauseInAnotherPlayerDoesNotDiscardTheInitialTrack() async throws {
+        let provider = ScriptedMetadataProvider(delay: 0.2)
+        let recorder = EventRecorder()
+        let sequencer = PlayerEventSequencer()
+        let music = makeMonitor("Apple Music", provider, sequencer, recorder, isRunning: true)
+        let spotify = makeMonitor("Spotify", provider, sequencer, recorder)
+        spotify.handle(["Player State": "Paused"])
+        try await waitUntil { recorder.events.count == 2 }
+        XCTAssertEqual(recorder.events.first, "paused")
+        XCTAssertEqual(recorder.tracks.map(\.sourceApp), ["Apple Music"])
+        music.stop()
+        spotify.stop()
+    }
+
+    @MainActor
     func testHungLookupDoesNotHoldBackEvents() async throws {
         let provider = ScriptedMetadataProvider(delay: 0.5)
         let recorder = EventRecorder()
@@ -229,7 +260,7 @@ private final class EventRecorder {
 
     func record(_ event: PlayerEvent) {
         switch event {
-        case let .trackStarted(track):
+        case let .trackStarted(track), let .playing(track, _):
             tracks.append(track)
             events.append("\(track.sourceApp ?? "?") \(track.title) \(track.artworkURL ?? "-")")
         case .paused: events.append("paused")

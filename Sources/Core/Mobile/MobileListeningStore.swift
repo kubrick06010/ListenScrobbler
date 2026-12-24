@@ -741,6 +741,7 @@ public final class MobileListeningStore: ObservableObject {
         case ListenBrainzError.missingToken: return "missingToken"
         case ListenBrainzError.invalidToken: return "invalidToken"
         case ListenBrainzError.invalidResponse: return "invalidResponse"
+        case ListenBrainzError.cannotCheckToken: return "cannotCheckToken"
         case ListenBrainzError.rateLimited: return "rateLimited"
         case ListenBrainzError.api: return "api"
         case ListenBrainzError.transport: return "transport"
