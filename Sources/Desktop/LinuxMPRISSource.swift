@@ -20,8 +20,28 @@ enum LinuxMPRISSource {
             name: "MPRIS (playerctl)",
             executableURL: playerctl,
             arguments: ["--all-players", "--follow", "metadata", "--format", format],
-            displayName: displayName(forPlayer:)
+            displayName: displayName(forPlayer:),
+            isStillPlaying: { isPlaying($0, playerctl: playerctl) }
         )
+    }
+
+    /// `--follow` only reports the player that changed last. When that one is
+    /// silent, this tells whether the one being counted still plays.
+    static func isPlaying(_ player: String, playerctl: URL) -> Bool {
+        let process = Process()
+        let output = Pipe()
+        process.executableURL = playerctl
+        process.arguments = ["--all-players", "--player=\(player)", "status"]
+        process.standardOutput = output
+        process.standardError = FileHandle.nullDevice
+        do {
+            try process.run()
+        } catch {
+            return true
+        }
+        let data = output.fileHandleForReading.readDataToEndOfFile()
+        process.waitUntilExit()
+        return String(decoding: data, as: UTF8.self).split(separator: "\n").contains("Playing")
     }
 
     /// `spotify` → `Spotify`, `firefox.instance_2_45` → `Firefox`.

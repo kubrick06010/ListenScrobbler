@@ -143,6 +143,29 @@ final class LinuxMPRISSourceTests: XCTestCase {
         XCTAssertEqual(LinuxMPRISSource.displayName(forPlayer: "somethingnew"), "Somethingnew")
     }
 
+#if !os(Windows)
+    func testAsksPlayerctlWhetherThePlayerStillPlays() throws {
+        let playerctl = FileManager.default.temporaryDirectory.appendingPathComponent("playerctl-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: playerctl) }
+        let script = """
+        #!/bin/sh
+        [ "$1 $3" = "--all-players status" ] || exit 2
+        case "$2" in
+          --player=spotify) echo Paused; echo Playing ;;
+          --player=vlc) echo Paused ;;
+          *) echo "No players found" >&2; exit 1 ;;
+        esac
+        """
+        try Data(script.utf8).write(to: playerctl)
+        try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: playerctl.path)
+        let source = try XCTUnwrap(LinuxMPRISSource.make(playerctl: playerctl))
+
+        XCTAssertTrue(source.isStillPlaying("spotify"))
+        XCTAssertFalse(source.isStillPlaying("vlc"))
+        XCTAssertFalse(source.isStillPlaying("closed; echo Playing"))
+    }
+#endif
+
     func testFormatEmitsSharedSnapshotFields() {
         XCTAssertEqual(LinuxMPRISSource.format.split(separator: "\t").count, 7)
     }

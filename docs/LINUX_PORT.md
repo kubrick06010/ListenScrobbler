@@ -49,11 +49,21 @@ scrobbler (working and verified); a full GUI requires a new UI layer.**
 - Not verified: a real submission against api.listenbrainz.org (needs a user
   token), desktop sessions other than a bare D-Bus session, x86_64.
 
+Changes made after that run (queue before sending, hidden token prompt, daemon
+lock, query for the player still playing) were built and tested on macOS only
+and still have to go through `script/linux_test.sh`.
+
 ## Runtime layout
 
 - Token: `~/.local/share/ListenScrobbler/Secrets/listenbrainz-token` (0600), or
   `LISTENBRAINZ_TOKEN` in the environment (wins over the file).
-- Queue: `~/.local/share/ListenScrobbler/scrobble-queue.json`.
+- Queue: `~/.local/share/ListenScrobbler/scrobble-queue.json` (0600, folder
+  0700). Every listen is written there before it is sent. `status` shows
+  pending listens, listens held for another account and listens that
+  ListenBrainz refused; none of them is deleted. A queue file that cannot be
+  read is kept as `scrobble-queue.unreadable-*.json`.
+- `last-listen.json` and `daemon.lock` in the same folder keep a restarted or
+  second daemon from counting a play twice.
 - Settings: `~/.config/listenscrobbler.plist` (Foundation `UserDefaults`).
 - Logs: stdout → `journalctl --user -u listenscrobbler`.
 
@@ -63,7 +73,7 @@ scrobbler (working and verified); a full GUI requires a new UI layer.**
 swift build -c release --product listenscrobbler      # on a Linux box with Swift 6
 sudo apt install playerctl                             # or dnf / pacman
 .build/release/listenscrobbler doctor
-.build/release/listenscrobbler login <ListenBrainz user token>
+.build/release/listenscrobbler login                   # asks for the ListenBrainz user token
 .build/release/listenscrobbler run                     # or install the systemd unit
 ```
 
@@ -72,8 +82,8 @@ sudo apt install playerctl                             # or dnf / pacman
 - On swift-corelibs-foundation, running many `URLProtocol`-stubbed
   `URLSession`s in one test process can hang; every test passes in isolation,
   so `script/linux_test.sh` runs each test in its own process.
-- A track repeated back to back (same player/artist/title) is not detected as
-  a new play.
+- A track repeated back to back is a new play only if the player reports its
+  position reaching the end and going back to the start.
 - UI strings are English only. `Resources/Localizable.xcstrings` is JSON and
   could be loaded at runtime for literal keys.
 - No GUI, charts, social, vaults or artwork display.
