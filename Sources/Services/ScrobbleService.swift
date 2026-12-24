@@ -1,26 +1,5 @@
 import Foundation
 
-struct SocialGraphNode: Identifiable, Equatable {
-    let id: String
-    let displayName: String
-    let degree: Int
-    let isTarget: Bool
-    let isSource: Bool
-}
-
-struct SocialGraphEdge: Identifiable, Equatable {
-    let id: String
-    let from: String
-    let to: String
-}
-
-struct SocialGraphSnapshot: Equatable {
-    let sourceUser: String
-    let nodes: [SocialGraphNode]
-    let edges: [SocialGraphEdge]
-    let generatedAt: Date
-}
-
 struct ArtistAffinityNode: Identifiable, Equatable {
     let id: String
     let displayName: String
@@ -113,9 +92,7 @@ final class ScrobbleService: ObservableObject {
     @Published private(set) var queuedSubmissionJobs: [ScrobbleSubmissionJob] = []
     @Published private(set) var scrobblingEnabled = true
     @Published private(set) var isAuthenticated = false
-    @Published private(set) var apiConfigured = false
     @Published private(set) var backendName = "Stub"
-    @Published private(set) var authError: String?
     @Published private(set) var lastAPIError: String?
     @Published private(set) var monitorStatus = ""
     @Published private(set) var playbackState = "Stopped"
@@ -159,7 +136,6 @@ final class ScrobbleService: ObservableObject {
     @Published private(set) var listenBrainzCurrentTrackLoved = false
     @Published private(set) var listenBrainzFeedbackStatus = AppLocalization.string("Pick a track to love")
     @Published private(set) var isUpdatingListenBrainzFeedback = false
-    @Published private(set) var storedAccounts: [CompatibilitySession] = []
     @Published private(set) var capabilitiesStatus = AppLocalization.string("Unknown")
     @Published private(set) var validationSource = "Live"
     @Published private(set) var lastRecoveryHint: String?
@@ -173,39 +149,18 @@ final class ScrobbleService: ObservableObject {
     @Published private(set) var queueSubmitAttempts = 0
     @Published private(set) var queueSubmitFailures = 0
     @Published private(set) var playerEventCount = 0
-    @Published private(set) var currentTrackDetails: CompatibilityTrackDetails?
     @Published private(set) var currentArtistDetails: CompatibilityArtistDetails?
     @Published private(set) var currentOpenEntityDetails: OpenMusicEntityDetails?
     @Published private(set) var currentOpenEnrichment: OpenListeningEnrichment?
-    @Published private(set) var inspectedTrackDetails: CompatibilityTrackDetails?
     @Published private(set) var inspectedArtistDetails: CompatibilityArtistDetails?
     @Published private(set) var inspectedOpenEntityDetails: OpenMusicEntityDetails?
     @Published private(set) var inspectedOpenEnrichment: OpenListeningEnrichment?
-    @Published private(set) var inspectedSimilarTracks: [CompatibilitySimilarTrack] = []
-    @Published private(set) var inspectedSimilarAlbums: [CompatibilitySimilarAlbum] = []
     @Published private(set) var inspectStatus = AppLocalization.string("Select a listen to inspect")
-    @Published private(set) var profile: CompatibilityUserProfile?
     @Published private(set) var latestScrobbles: [CompatibilityRecentScrobble] = []
     private var listenArtworkCache: [String: ArtworkResolution] = [:]
     private var listenArtworkTasks: [String: (id: UUID, task: Task<ArtworkResolution?, Never>)] = [:]
-    @Published private(set) var friendsListening: [CompatibilityFriendListening] = []
-    @Published private(set) var neighbours: [CompatibilityNeighbour] = []
-    @Published private(set) var separationByUser: [String: Int] = [:]
-    @Published private(set) var separationStatus = AppLocalization.string("Not calculated")
-    @Published private(set) var socialGraph: SocialGraphSnapshot?
-    @Published private(set) var weeklyTopArtists: [CompatibilityTopArtist] = []
-    @Published private(set) var monthlyTopArtists: [CompatibilityTopArtist] = []
-    @Published private(set) var yearlyTopArtists: [CompatibilityTopArtist] = []
-    @Published private(set) var overallTopArtists: [CompatibilityTopArtist] = []
-    @Published private(set) var globalTopArtistNames: [String] = []
-    @Published private(set) var lovedTracksCount: Int?
-    @Published private(set) var tracksPerDayAverage: Int?
-    @Published private(set) var isSubscriber = false
     @Published private(set) var exploreStatus = AppLocalization.string("Waiting for track")
-    @Published private(set) var profileStatus = AppLocalization.string("Not loaded")
     @Published private(set) var scrobblesStatus = AppLocalization.string("Not loaded")
-    @Published private(set) var friendsStatus = AppLocalization.string("Not loaded")
-    @Published private(set) var neighboursStatus = AppLocalization.string("Not loaded")
 
     private var api: CompatibilityAPI
     private let listenBrainz: ListenBrainzService
@@ -264,9 +219,6 @@ final class ScrobbleService: ObservableObject {
     private var statsRequestID = UUID()
     private var artistMapRequestID = UUID()
     private var artistAffinityRequestID = UUID()
-    private var profileTask: Task<Void, Never>?
-    private var friendsRefreshTask: Task<Void, Never>?
-    private var separationTask: Task<Void, Never>?
     private var hasQueuedCurrentTrack = false
     private var hasSentNowPlayingForCurrentTrack = false
     private var currentListenBrainzRecordingMSID: String?
@@ -274,12 +226,8 @@ final class ScrobbleService: ObservableObject {
     /// the listens it returns.
     private var lovedSongs: Set<String> = []
     private var recentScrobbles: [String: Date] = [:]
-    private var friendGraphCache: [String: [String]] = [:]
     // Two graph depths are kept on purpose: quick probes keep list rows cheap,
     // while the detailed inspector can spend more requests to explain a path.
-    private let inferredNowPlayingWindow: TimeInterval = 30 * 60
-    private let quickSeparationDepth = 6
-    private let detailedSeparationDepth = 24
     private let retryJitter: () -> Double
     private let retryClock: () -> Date
     private let playbackClock: () -> TimeInterval
@@ -295,9 +243,6 @@ final class ScrobbleService: ObservableObject {
         let connectionState = isAuthenticated
             ? AppLocalization.string("Online")
             : AppLocalization.string("Offline")
-        if let name = profile?.name.nilIfBlank {
-            return "\(name) (\(connectionState))"
-        }
         if let username = sessionUsername?.nilIfBlank {
             return "\(username) (\(connectionState))"
         }
@@ -333,7 +278,7 @@ final class ScrobbleService: ObservableObject {
     }
 
     init(
-        api: CompatibilityAPI? = nil,
+        api: CompatibilityAPI = CompatibilityAPIStub(),
         listenBrainz: ListenBrainzService = ListenBrainzService(
             sessionProvider: { ProxyAwareURLSessionCache.shared.currentSession() }
         ),
@@ -356,19 +301,7 @@ final class ScrobbleService: ObservableObject {
         // typing to settle before retrying against the new proxy.
         proxyRetryDebounceNanoseconds: UInt64 = 1_500_000_000
     ) {
-        if let api {
-            self.api = api
-        } else if let config = CompatibilityAPIConfig.fromEnvironment() {
-            self.api = CompatibilityAPIClient(
-                config: config,
-                sessionProvider: {
-                    ProxyAwareURLSessionCache.shared.currentSession()
-                }
-            )
-        } else {
-            self.api = CompatibilityAPIStub()
-        }
-
+        self.api = api
         self.monitor = monitor
         self.listenBrainz = listenBrainz
         self.musicBrainz = musicBrainz
@@ -386,10 +319,8 @@ final class ScrobbleService: ObservableObject {
         self.queuedSubmissionJobs = queueStore.loadJobs()
         self.queueStorageStatus = queueStore.storageStatus
         self.queuedScrobbles = uniqueQueuedTracks(from: self.queuedSubmissionJobs)
-        self.apiConfigured = self.api.isConfigured
         self.monitorStatus = monitor.statusDescription
         self.queueFilePath = queueStore.queueFileURL.path
-        self.storedAccounts = sessionStore.allSessions()
         refreshListenBrainzState()
         refreshBackendName()
         adoptOwnerlessJobs()
@@ -429,11 +360,7 @@ final class ScrobbleService: ObservableObject {
         if self.isAuthenticated {
             Task {
                 await validateSessionOnStartup()
-                await refreshProfileData()
                 await refreshScrobblesData()
-                await refreshFriendsData()
-                await refreshNeighboursData()
-                startFriendsAutoRefresh()
             }
         }
 
@@ -454,9 +381,6 @@ final class ScrobbleService: ObservableObject {
         }
         progressTask?.cancel()
         exploreTask?.cancel()
-        profileTask?.cancel()
-        friendsRefreshTask?.cancel()
-        separationTask?.cancel()
         monitor.stop()
     }
 
@@ -1365,67 +1289,19 @@ final class ScrobbleService: ObservableObject {
         }
     }
 
-    func signIn(username: String, password: String) async {
-        authError = nil
-        guard !username.isEmpty, !password.isEmpty else {
-            authError = AppLocalization.string("Username and password are required.")
-            return
-        }
-
-        let previouslySubmittable = submittableBackends
-        do {
-            let session = try await api.authenticate(username: username, password: password)
-            sessionStore.save(session)
-            storedAccounts = sessionStore.allSessions()
-            isAuthenticated = api.isAuthenticated
-            sessionUsername = session.name
-            friendGraphCache = [:]
-            separationByUser = [:]
-            separationStatus = AppLocalization.string("Not calculated")
-            socialGraph = nil
-            updateRetrySchedule(previouslySubmittable: previouslySubmittable)
-            await validateSessionOnStartup()
-            await refreshProfileData()
-            await refreshScrobblesData()
-            await refreshFriendsData()
-            await refreshNeighboursData()
-            startFriendsAutoRefresh()
-        } catch {
-            handle(error: error)
-            authError = lastAPIError
-        }
-    }
-
     func signOut() {
         api.clearSession()
         sessionStore.clear()
-        storedAccounts = sessionStore.allSessions()
         isAuthenticated = false
         sessionUsername = nil
-        authError = nil
         sessionStatus = AppLocalization.string("Not authenticated")
         capabilitiesStatus = AppLocalization.string("Unknown")
         validationSource = "Live"
-        profile = nil
-        inspectedTrackDetails = nil
         inspectedArtistDetails = nil
         inspectedOpenEntityDetails = nil
         inspectStatus = AppLocalization.string("Select a listen to inspect")
         latestScrobbles = []
-        weeklyTopArtists = []
-        monthlyTopArtists = []
-        yearlyTopArtists = []
-        overallTopArtists = []
-        globalTopArtistNames = []
-        lovedTracksCount = nil
-        tracksPerDayAverage = nil
-        profileStatus = AppLocalization.string("Not loaded")
         scrobblesStatus = AppLocalization.string("Not loaded")
-        isSubscriber = false
-        friendsListening = []
-        friendsStatus = AppLocalization.string("Not loaded")
-        neighbours = []
-        neighboursStatus = AppLocalization.string("Not loaded")
         listenBrainzFollowers = []
         listenBrainzFollowing = []
         listenBrainzSimilarUsers = []
@@ -1452,102 +1328,8 @@ final class ScrobbleService: ObservableObject {
         listenBrainzFeedbackStatus = AppLocalization.string("Connect ListenBrainz to love tracks")
         isUpdatingListenBrainzFeedback = false
         currentListenBrainzRecordingMSID = nil
-        separationByUser = [:]
-        separationStatus = AppLocalization.string("Not calculated")
-        socialGraph = nil
-        separationTask?.cancel()
-        separationTask = nil
-        friendGraphCache = [:]
-        friendsRefreshTask?.cancel()
-        friendsRefreshTask = nil
         cancelRetrySchedule()
         scheduleRetryIfNeeded()
-    }
-
-    func switchAccount(username: String) async {
-        guard let targetSession = sessionStore.allSessions().first(where: {
-            $0.name.caseInsensitiveCompare(username) == .orderedSame
-        }) else {
-            return
-        }
-        let previouslySubmittable = submittableBackends
-        sessionStore.setActive(username: targetSession.name)
-        api.restoreSession(targetSession)
-        storedAccounts = sessionStore.allSessions()
-        isAuthenticated = api.isAuthenticated
-        sessionUsername = targetSession.name
-        authError = nil
-        friendGraphCache = [:]
-        separationByUser = [:]
-        separationStatus = AppLocalization.string("Not calculated")
-        socialGraph = nil
-        updateRetrySchedule(previouslySubmittable: previouslySubmittable)
-        await validateSessionOnStartup()
-        await refreshProfileData()
-        await refreshScrobblesData()
-        await refreshFriendsData()
-        await refreshNeighboursData()
-        startFriendsAutoRefresh()
-    }
-
-    func removeAccount(username: String) async {
-        let removingActive = sessionUsername?.caseInsensitiveCompare(username) == .orderedSame
-        sessionStore.remove(username: username)
-        storedAccounts = sessionStore.allSessions()
-
-        guard removingActive else { return }
-
-        api.clearSession()
-        if let nextSession = sessionStore.load() {
-            api.restoreSession(nextSession)
-            isAuthenticated = api.isAuthenticated
-            sessionUsername = nextSession.name
-            authError = nil
-            await validateSessionOnStartup()
-            await refreshProfileData()
-            await refreshScrobblesData()
-            await refreshFriendsData()
-            await refreshNeighboursData()
-            startFriendsAutoRefresh()
-        } else {
-            isAuthenticated = false
-            sessionUsername = nil
-            sessionStatus = AppLocalization.string("Not authenticated")
-            capabilitiesStatus = AppLocalization.string("Unknown")
-            validationSource = "Live"
-            profile = nil
-            latestScrobbles = []
-            friendsListening = []
-            neighbours = []
-            weeklyTopArtists = []
-            monthlyTopArtists = []
-            yearlyTopArtists = []
-            overallTopArtists = []
-            globalTopArtistNames = []
-            lovedTracksCount = nil
-            tracksPerDayAverage = nil
-            profileStatus = AppLocalization.string("Not loaded")
-            scrobblesStatus = AppLocalization.string("Not loaded")
-            friendsStatus = AppLocalization.string("Not loaded")
-            neighboursStatus = AppLocalization.string("Not loaded")
-            isSubscriber = false
-        }
-    }
-
-    func refreshExplore() async {
-        guard let track = currentTrack else {
-            exploreStatus = AppLocalization.string("Waiting for track")
-            currentTrackDetails = nil
-            currentArtistDetails = nil
-            currentOpenEntityDetails = nil
-            currentOpenEnrichment = nil
-            return
-        }
-        await refreshExploreData(for: track)
-    }
-
-    func refreshProfile() async {
-        await refreshProfileData()
     }
 
     func refreshScrobbles() async {
@@ -1556,16 +1338,12 @@ final class ScrobbleService: ObservableObject {
 
     func artworkURL(
         for scrobble: CompatibilityRecentScrobble,
-        preloadedTrackImageURL: String? = nil,
         preloadedOpenImageURL: String? = nil,
-        preloadedTrackDetailsLoaded: Bool = false,
         preloadedOpenDetailsLoaded: Bool = false
     ) async -> String? {
         let cachedResolution = await artworkResolution(
             for: scrobble,
-            preloadedTrackImageURL: preloadedTrackImageURL,
             preloadedOpenImageURL: preloadedOpenImageURL,
-            preloadedTrackDetailsLoaded: preloadedTrackDetailsLoaded,
             preloadedOpenDetailsLoaded: preloadedOpenDetailsLoaded
         )
         return cachedResolution?.url
@@ -1573,9 +1351,7 @@ final class ScrobbleService: ObservableObject {
 
     func artworkResolution(
         for scrobble: CompatibilityRecentScrobble,
-        preloadedTrackImageURL: String? = nil,
         preloadedOpenImageURL: String? = nil,
-        preloadedTrackDetailsLoaded: Bool = false,
         preloadedOpenDetailsLoaded: Bool = false
     ) async -> ArtworkResolution? {
         let key = artworkCacheKey(
@@ -1592,10 +1368,6 @@ final class ScrobbleService: ObservableObject {
                 sourceURL: sourceResolution.sourceURL
             ))
         }
-        // Credentialed compatibility artwork is intentionally excluded. The
-        // parameters remain for source compatibility while all callers migrate
-        // to the typed credential-free result.
-        _ = preloadedTrackImageURL
         if let imageURL = preloadedOpenImageURL {
             candidates.append(ArtworkResolutionCandidate(
                 url: imageURL,
@@ -1615,16 +1387,11 @@ final class ScrobbleService: ObservableObject {
             return await inFlight.task.value
         }
 
-        guard !preloadedTrackDetailsLoaded || !preloadedOpenDetailsLoaded else {
-            return nil
-        }
-
         let taskID = UUID()
         let lookupTask = Task<ArtworkResolution?, Never> { @MainActor [weak self] in
             guard let self else { return nil }
             return await self.fetchArtworkResolution(
                 for: scrobble,
-                preloadedTrackDetailsLoaded: preloadedTrackDetailsLoaded,
                 preloadedOpenDetailsLoaded: preloadedOpenDetailsLoaded
             )
         }
@@ -1781,10 +1548,8 @@ final class ScrobbleService: ObservableObject {
 
     private func fetchArtworkResolution(
         for scrobble: CompatibilityRecentScrobble,
-        preloadedTrackDetailsLoaded: Bool,
         preloadedOpenDetailsLoaded: Bool
     ) async -> ArtworkResolution? {
-        _ = preloadedTrackDetailsLoaded
         let details = preloadedOpenDetailsLoaded
             ? nil
             : try? await musicBrainz.lookup(
@@ -1854,79 +1619,6 @@ final class ScrobbleService: ObservableObject {
             .trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
-    func refreshFriends() async {
-        await refreshFriendsData()
-    }
-
-    func refreshNeighbours() async {
-        await refreshNeighboursData()
-    }
-
-    func prepareSocialGraph(for targetUser: String) async {
-        let target = targetUser.trimmingCharacters(in: .whitespacesAndNewlines)
-        separationTask?.cancel()
-        socialGraph = nil
-        guard !target.isEmpty else {
-            separationStatus = AppLocalization.string("No target user selected")
-            socialGraph = nil
-            return
-        }
-        guard isAuthenticated else {
-            separationStatus = AppLocalization.string("Sign in to calculate separation")
-            socialGraph = nil
-            return
-        }
-        guard let source = api.sessionUsername?.trimmingCharacters(in: .whitespacesAndNewlines), !source.isEmpty else {
-            separationStatus = AppLocalization.string("No source user available")
-            socialGraph = nil
-            return
-        }
-
-        let targetLower = target.lowercased()
-        let sourceLower = source.lowercased()
-        if targetLower == sourceLower {
-            separationByUser[targetLower] = 0
-            separationStatus = AppLocalization.string("You are 0° away from \(target)")
-            socialGraph = SocialGraphSnapshot(
-                sourceUser: source,
-                nodes: [
-                    SocialGraphNode(
-                        id: sourceLower,
-                        displayName: source,
-                        degree: 0,
-                        isTarget: true,
-                        isSource: true
-                    )
-                ],
-                edges: [],
-                generatedAt: Date()
-            )
-            return
-        }
-
-        separationStatus = AppLocalization.string("Calculating path to \(target)...")
-        let results = await bfsDegrees(
-            from: source,
-            targets: [target],
-            maxDepth: detailedSeparationDepth,
-            includeContext: false
-        )
-        guard !Task.isCancelled else { return }
-        socialGraph = results.graph
-
-        if let degree = results.degrees[targetLower] {
-            separationByUser[targetLower] = degree
-            separationStatus = AppLocalization.string("Found a \(degree)° path to \(target)")
-        } else {
-            separationByUser[targetLower] = nil
-            separationStatus = AppLocalization.string("No path found within \(detailedSeparationDepth)° for \(target)")
-        }
-    }
-
-    func separationDegree(for user: String) -> Int? {
-        separationByUser[user.lowercased()]
-    }
-
     func inspect(track: String, artist: String) async {
         let item = CompatibilityRecentScrobble(
             id: "\(artist)|\(track)|inspect",
@@ -1951,12 +1643,9 @@ final class ScrobbleService: ObservableObject {
         inspectStatus = AppLocalization.string("Loading detail...")
         lastAPIError = nil
         lastRecoveryHint = nil
-        inspectedTrackDetails = nil
         inspectedArtistDetails = nil
         inspectedOpenEntityDetails = nil
         inspectedOpenEnrichment = nil
-        inspectedSimilarTracks = []
-        inspectedSimilarAlbums = []
 
         var loadedAnything = false
         var degraded = false
@@ -1992,220 +1681,19 @@ final class ScrobbleService: ObservableObject {
             lastAPIError = error.localizedDescription
         }
 
-        guard isAuthenticated else {
-            inspectStatus = loadedAnything
-                ? (degraded
-                    ? AppLocalization.string("Loaded open metadata (limited)")
-                    : AppLocalization.string("Loaded open metadata"))
-                : AppLocalization.string("MusicBrainz lookup failed")
-            return
-        }
-
-        if !isArtistOnlyInspection && !isAlbumInspection {
-            do {
-                let result = try await fetchWithRetry {
-                    try await self.api.fetchTrackDetails(artist: scrobble.artist, track: scrobble.track)
-                }
-                guard isCurrent() else { return }
-                inspectedTrackDetails = result
-                loadedAnything = true
-            } catch is CancellationError {
-                return
-            } catch {
-                guard isCurrent() else { return }
-                inspectedTrackDetails = CompatibilityTrackDetails(
-                    name: scrobble.track,
-                    artist: scrobble.artist,
-                    album: scrobble.album,
-                    imageURL: scrobble.imageURL,
-                    listeners: nil,
-                    playcount: nil,
-                    userPlaycount: nil,
-                    url: scrobble.url,
-                    summary: AppLocalization.string("Detailed track metadata is temporarily unavailable."),
-                    tags: []
-                )
-                loadedAnything = true
-                degraded = true
-                handle(error: error)
-            }
-
-            do {
-                let result = try await fetchWithRetry {
-                    try await self.api.fetchSimilarTracks(artist: scrobble.artist, track: scrobble.track, limit: 8)
-                }
-                guard isCurrent() else { return }
-                inspectedSimilarTracks = result
-                loadedAnything = true
-            } catch is CancellationError {
-                return
-            } catch {
-                guard isCurrent() else { return }
-                inspectedSimilarTracks = []
-                degraded = true
-                handle(error: error)
-            }
-        }
-
-        if isAlbumInspection {
-            do {
-                let result = try await fetchWithRetry {
-                    try await self.api.fetchSimilarAlbums(
-                        artist: scrobble.artist,
-                        album: scrobble.album ?? scrobble.track,
-                        limit: 8
-                    )
-                }
-                guard isCurrent() else { return }
-                inspectedSimilarAlbums = result
-                loadedAnything = true
-            } catch is CancellationError {
-                return
-            } catch {
-                guard isCurrent() else { return }
-                inspectedSimilarAlbums = []
-                degraded = true
-                handle(error: error)
-            }
-        }
-
-        do {
-            let compatibilityArtistDetails = try await fetchWithRetry {
-                try await self.api.fetchArtistDetails(artist: scrobble.artist)
-            }
-            guard isCurrent() else { return }
-            if let openDetails = inspectedArtistDetails {
-                inspectedArtistDetails = mergeArtistDetails(
-                    preferredOpenDetails: openDetails,
-                    compatibilityDetails: compatibilityArtistDetails
-                )
-            } else {
-                inspectedArtistDetails = compatibilityArtistDetails
-            }
-            loadedAnything = true
-        } catch is CancellationError {
-            return
-        } catch {
-            guard isCurrent() else { return }
-            inspectedArtistDetails = inspectedArtistDetails ?? CompatibilityArtistDetails(
-                    name: scrobble.artist,
-                    imageURL: nil,
-                    listeners: nil,
-                    playcount: nil,
-                    userPlaycount: nil,
-                    url: nil,
-                    summary: AppLocalization.string("Artist biography and stats are temporarily unavailable."),
-                    tags: [],
-                    similarArtists: []
-                )
-            loadedAnything = true
-            degraded = true
-            handle(error: error)
-        }
-
-        if loadedAnything {
-            inspectStatus = degraded
-                ? AppLocalization.string("Loaded (limited)")
-                : AppLocalization.string("Loaded")
-        } else {
-            inspectStatus = AppLocalization.string("Failed to load detail")
-        }
-    }
-
-    private func fetchWithRetry<T>(_ work: @escaping () async throws -> T) async throws -> T {
-        do {
-            return try await work()
-        } catch is CancellationError {
-            throw CancellationError()
-        } catch {
-            guard shouldRetryInspection(error) else {
-                throw error
-            }
-            await sleepFunction(550_000_000)
-            return try await work()
-        }
-    }
-
-    private func shouldRetryInspection(_ error: Error) -> Bool {
-        if let apiError = error as? CompatibilityAPIError {
-            switch apiError {
-            case .networkUnavailable, .transport, .rateLimited:
-                return true
-            default:
-                return false
-            }
-        }
-        if let urlError = error as? URLError {
-            switch urlError.code {
-            case .notConnectedToInternet, .networkConnectionLost, .timedOut, .cannotFindHost, .cannotConnectToHost:
-                return true
-            default:
-                return false
-            }
-        }
-        return false
+        inspectStatus = loadedAnything
+            ? (degraded
+                ? AppLocalization.string("Loaded open metadata (limited)")
+                : AppLocalization.string("Loaded open metadata"))
+            : AppLocalization.string("MusicBrainz lookup failed")
     }
 
     func clearInspection() {
         inspectionID = UUID()
-        inspectedTrackDetails = nil
         inspectedArtistDetails = nil
         inspectedOpenEntityDetails = nil
         inspectedOpenEnrichment = nil
-        inspectedSimilarTracks = []
-        inspectedSimilarAlbums = []
         inspectStatus = AppLocalization.string("Select a listen to inspect")
-    }
-
-    func love(scrobble: CompatibilityRecentScrobble) async {
-        do {
-            try await api.love(track: scrobble.track, artist: scrobble.artist)
-            if let index = latestScrobbles.firstIndex(where: { $0.id == scrobble.id }) {
-                let item = latestScrobbles[index]
-                latestScrobbles[index] = CompatibilityRecentScrobble(
-                    id: item.id,
-                    track: item.track,
-                    artist: item.artist,
-                    album: item.album,
-                    imageURL: item.imageURL,
-                    url: item.url,
-                    loved: true,
-                    playedAt: item.playedAt,
-                    nowPlaying: item.nowPlaying,
-                    recordingMbid: item.recordingMbid,
-                    recordingMsid: item.recordingMsid
-                )
-            }
-        } catch {
-            handle(error: error)
-        }
-    }
-
-    func toggleLove(scrobble: CompatibilityRecentScrobble) async {
-        if listenBrainzEnabled {
-            await toggleListenBrainzLove(
-                title: scrobble.track,
-                artist: scrobble.artist,
-                album: scrobble.album,
-                recordingMbid: nil,
-                recordingMsid: nil,
-                currentlyLoved: scrobble.loved,
-                sourceScrobbleID: scrobble.id
-            )
-            return
-        }
-
-        do {
-            if scrobble.loved {
-                try await api.unlove(track: scrobble.track, artist: scrobble.artist)
-                updateLovedState(for: scrobble.id, loved: false)
-            } else {
-                try await api.love(track: scrobble.track, artist: scrobble.artist)
-                updateLovedState(for: scrobble.id, loved: true)
-            }
-        } catch {
-            handle(error: error)
-        }
     }
 
     func toggleListenBrainzLove(
@@ -2615,7 +2103,6 @@ final class ScrobbleService: ObservableObject {
 
         if !(currentTrack.map { isSamePlayback($0, track) } ?? false) {
             // Until the new lookup ends, a love must not go to the previous song.
-            currentTrackDetails = nil
             currentArtistDetails = nil
             currentOpenEntityDetails = nil
             currentOpenEnrichment = nil
@@ -3006,7 +2493,6 @@ final class ScrobbleService: ObservableObject {
         currentTrack = nil
         currentTrackArtworkResolution = nil
         currentTrackStart = nil
-        currentTrackDetails = nil
         currentArtistDetails = nil
         currentOpenEntityDetails = nil
         currentOpenEnrichment = nil
@@ -3026,9 +2512,7 @@ final class ScrobbleService: ObservableObject {
     }
 
     private func refreshExploreData(for track: Track) async {
-        exploreStatus = apiConfigured
-            ? AppLocalization.string("Loading track and artist details...")
-            : AppLocalization.string("Loading open track metadata...")
+        exploreStatus = AppLocalization.string("Loading open track metadata...")
         lastAPIError = nil
         lastRecoveryHint = nil
 
@@ -3037,76 +2521,6 @@ final class ScrobbleService: ObservableObject {
         func isCurrent() -> Bool { currentTrack?.id == track.id }
         var loadedAnything = false
         var degraded = false
-
-        guard apiConfigured else {
-            do {
-                let details = try await musicBrainz.lookup(
-                    track: track.title,
-                    artist: track.artist,
-                    release: track.album
-                )
-                guard isCurrent() else { return }
-                currentOpenEntityDetails = details
-                let enrichment = await loadOpenEnrichment(
-                    details: details,
-                    track: track.title,
-                    artist: track.artist,
-                    release: track.album
-                )
-                guard isCurrent() else { return }
-                currentOpenEnrichment = enrichment
-                currentArtistDetails = openArtistDetails(
-                    fallback: openArtistFallback(from: details, enrichment: enrichment),
-                    originalArtist: track.artist
-                )
-                loadedAnything = true
-            } catch is CancellationError {
-                return
-            } catch {
-                guard isCurrent() else { return }
-                currentOpenEntityDetails = nil
-                currentOpenEnrichment = nil
-                degraded = true
-                lastAPIError = error.localizedDescription
-            }
-            currentTrackDetails = nil
-            await resolveCurrentTrackArtwork(for: track)
-            guard isCurrent() else { return }
-            exploreStatus = loadedAnything
-                ? (degraded
-                    ? AppLocalization.string("Loaded open metadata (limited)")
-                    : AppLocalization.string("Loaded open metadata"))
-                : AppLocalization.string("Failed to load open metadata")
-            return
-        }
-
-        do {
-            let details = try await api.fetchTrackDetails(artist: track.artist, track: track.title)
-            guard isCurrent() else { return }
-            currentTrackDetails = details
-            loadedAnything = true
-        } catch is CancellationError {
-            return
-        } catch {
-            guard isCurrent() else { return }
-            currentTrackDetails = nil
-            degraded = true
-            handle(error: error)
-        }
-
-        do {
-            let details = try await api.fetchArtistDetails(artist: track.artist)
-            guard isCurrent() else { return }
-            currentArtistDetails = details
-            loadedAnything = true
-        } catch is CancellationError {
-            return
-        } catch {
-            guard isCurrent() else { return }
-            currentArtistDetails = nil
-            degraded = true
-            handle(error: error)
-        }
 
         do {
             let details = try await musicBrainz.lookup(
@@ -3124,13 +2538,9 @@ final class ScrobbleService: ObservableObject {
             )
             guard isCurrent() else { return }
             currentOpenEnrichment = enrichment
-            let openDetails = openArtistDetails(
+            currentArtistDetails = openArtistDetails(
                 fallback: openArtistFallback(from: details, enrichment: enrichment),
                 originalArtist: track.artist
-            )
-            currentArtistDetails = mergeArtistDetails(
-                preferredOpenDetails: openDetails,
-                compatibilityDetails: currentArtistDetails
             )
             loadedAnything = true
         } catch is CancellationError {
@@ -3140,15 +2550,15 @@ final class ScrobbleService: ObservableObject {
             currentOpenEntityDetails = nil
             currentOpenEnrichment = nil
             degraded = true
-            if lastAPIError == nil {
-                lastAPIError = error.localizedDescription
-            }
+            lastAPIError = error.localizedDescription
         }
-
-        exploreStatus = loadedAnything
-            ? (degraded ? AppLocalization.string("Loaded (limited)") : AppLocalization.string("Loaded"))
-            : AppLocalization.string("Failed to load details")
         await resolveCurrentTrackArtwork(for: track)
+        guard isCurrent() else { return }
+        exploreStatus = loadedAnything
+            ? (degraded
+                ? AppLocalization.string("Loaded open metadata (limited)")
+                : AppLocalization.string("Loaded open metadata"))
+            : AppLocalization.string("Failed to load open metadata")
     }
 
     /// Resolves the artwork for the active player track once, through the same
@@ -3212,9 +2622,7 @@ final class ScrobbleService: ObservableObject {
         )
         let resolved = await artworkResolution(
             for: candidate,
-            preloadedTrackImageURL: nil,
             preloadedOpenImageURL: preloadedOpenImage,
-            preloadedTrackDetailsLoaded: currentTrackDetails != nil,
             preloadedOpenDetailsLoaded: preloadedOpenDetailsLoaded || currentOpenEntityDetails != nil
         )
         guard currentTrack?.id == track.id else { return }
@@ -3382,26 +2790,6 @@ final class ScrobbleService: ObservableObject {
                     url: nil
                 )
             }
-        )
-    }
-
-    private func mergeArtistDetails(
-        preferredOpenDetails: CompatibilityArtistDetails,
-        compatibilityDetails: CompatibilityArtistDetails?
-    ) -> CompatibilityArtistDetails {
-        guard let compatibilityDetails else { return preferredOpenDetails }
-        return CompatibilityArtistDetails(
-            name: preferredOpenDetails.name.nilIfBlank ?? compatibilityDetails.name,
-            imageURL: preferredOpenDetails.imageURL?.nilIfBlank ?? compatibilityDetails.imageURL?.nilIfBlank,
-            listeners: preferredOpenDetails.listeners ?? compatibilityDetails.listeners,
-            playcount: preferredOpenDetails.playcount ?? compatibilityDetails.playcount,
-            userPlaycount: preferredOpenDetails.userPlaycount ?? compatibilityDetails.userPlaycount,
-            url: preferredOpenDetails.url ?? compatibilityDetails.url,
-            summary: preferredOpenDetails.summary?.nilIfBlank ?? compatibilityDetails.summary?.nilIfBlank,
-            tags: (preferredOpenDetails.tags + compatibilityDetails.tags).uniquedCaseInsensitive(),
-            similarArtists: preferredOpenDetails.similarArtists.isEmpty
-                ? compatibilityDetails.similarArtists
-                : preferredOpenDetails.similarArtists
         )
     }
 
@@ -3640,55 +3028,6 @@ final class ScrobbleService: ObservableObject {
             .lowercased()
     }
 
-    private func refreshProfileData() async {
-        guard isAuthenticated else {
-            profileStatus = AppLocalization.string("Sign in to load profile")
-            profile = nil
-            weeklyTopArtists = []
-            monthlyTopArtists = []
-            yearlyTopArtists = []
-            overallTopArtists = []
-            globalTopArtistNames = []
-            lovedTracksCount = nil
-            tracksPerDayAverage = nil
-            return
-        }
-        profileStatus = AppLocalization.string("Loading profile...")
-        lastAPIError = nil
-        lastRecoveryHint = nil
-
-        profileTask?.cancel()
-        profileTask = Task { @MainActor in
-            do {
-                let profile = try await api.fetchUserProfile()
-                async let weekly = api.fetchTopArtists(period: .week, limit: 30)
-                async let month = api.fetchTopArtists(period: .month, limit: 40)
-                async let year = api.fetchTopArtists(period: .year, limit: 40)
-                async let overall = api.fetchTopArtists(period: .overall, limit: 40)
-                async let lovedCount = api.fetchLovedTracksCount()
-                async let global = api.fetchGlobalTopArtists(limit: 1000)
-                self.profile = profile
-                let weeklyBase = try await weekly
-                let monthlyBase = try await month
-                let yearlyBase = try await year
-                let overallBase = try await overall
-                self.weeklyTopArtists = await self.hydrateTopArtistImages(weeklyBase)
-                self.monthlyTopArtists = await self.hydrateTopArtistImages(monthlyBase)
-                self.yearlyTopArtists = await self.hydrateTopArtistImages(yearlyBase)
-                self.overallTopArtists = await self.hydrateTopArtistImages(overallBase)
-                self.lovedTracksCount = try await lovedCount
-                self.globalTopArtistNames = (try? await global) ?? []
-                self.tracksPerDayAverage = self.computeTracksPerDayAverage(profile)
-                self.profileStatus = AppLocalization.string("Loaded")
-            } catch {
-                // Only signing out or a newer refresh cancels this task.
-                guard !self.isCancellation(error) else { return }
-                self.handle(error: error)
-                self.profileStatus = AppLocalization.string("Failed to load profile")
-            }
-        }
-    }
-
     private func refreshScrobblesData() async {
         refreshListenBrainzState()
         let previousStatus = scrobblesStatus
@@ -3713,356 +3052,14 @@ final class ScrobbleService: ObservableObject {
                     return
                 }
                 handleListenBrainz(error: error)
-                if !isAuthenticated {
-                    latestScrobbles = []
-                    scrobblesStatus = AppLocalization.string("Failed to load ListenBrainz listens")
-                    return
-                }
-            }
-        }
-
-        guard isAuthenticated else {
-            scrobblesStatus = AppLocalization.string("Connect ListenBrainz to load listens")
-            latestScrobbles = []
-            return
-        }
-
-        do {
-            latestScrobbles = try await api.fetchRecentScrobbles(limit: 1000)
-            scrobblesStatus = AppLocalization.string("Loaded")
-        } catch {
-            guard !isCancellation(error) else {
-                scrobblesStatus = previousStatus
+                latestScrobbles = []
+                scrobblesStatus = AppLocalization.string("Failed to load ListenBrainz listens")
                 return
             }
-            handle(error: error)
-            scrobblesStatus = AppLocalization.string("Failed to load listens")
-        }
-    }
-
-    private func refreshFriendsData() async {
-        guard isAuthenticated else {
-            friendsStatus = AppLocalization.string("Connect an account to load people")
-            friendsListening = []
-            return
-        }
-        let previousStatus = friendsStatus
-        friendsStatus = AppLocalization.string("Loading people...")
-        lastAPIError = nil
-        lastRecoveryHint = nil
-
-        do {
-            friendsListening = try await api.fetchFriendsListening(limit: 1000).map { friend in
-                let inferredNowPlaying = inferredNowPlayingState(for: friend)
-                guard inferredNowPlaying != friend.nowPlaying else { return friend }
-                return CompatibilityFriendListening(
-                    id: friend.id,
-                    user: friend.user,
-                    realname: friend.realname,
-                    country: friend.country,
-                    isSubscriber: friend.isSubscriber,
-                    accountType: friend.accountType,
-                    avatarURL: friend.avatarURL,
-                    track: friend.track,
-                    artist: friend.artist,
-                    imageURL: friend.imageURL,
-                    playedAt: friend.playedAt,
-                    nowPlaying: inferredNowPlaying
-                )
-            }.sorted {
-                if $0.nowPlaying != $1.nowPlaying {
-                    return $0.nowPlaying && !$1.nowPlaying
-                }
-                let lhs = $0.playedAt ?? .distantPast
-                let rhs = $1.playedAt ?? .distantPast
-                return lhs > rhs
-            }
-            let nowCount = friendsListening.filter { inferredNowPlayingState(for: $0) }.count
-            friendsStatus = AppLocalization.string("Loaded \(friendsListening.count) people (\(nowCount) listening now)")
-            scheduleSeparationRefresh()
-        } catch {
-            guard !isCancellation(error) else {
-                friendsStatus = previousStatus
-                return
-            }
-            handle(error: error)
-            friendsStatus = AppLocalization.string("Failed to load people")
-        }
-    }
-
-    private func refreshNeighboursData() async {
-        guard isAuthenticated else {
-            neighboursStatus = AppLocalization.string("Connect an account to load related listeners")
-            neighbours = []
-            return
-        }
-        let previousStatus = neighboursStatus
-        neighboursStatus = AppLocalization.string("Loading related listeners...")
-        lastAPIError = nil
-        lastRecoveryHint = nil
-
-        do {
-            neighbours = try await api.fetchNeighbours(limit: 500)
-            neighboursStatus = AppLocalization.string("Loaded \(neighbours.count) related listeners")
-            scheduleSeparationRefresh()
-        } catch let CompatibilityAPIError.api(code, message)
-            where code == 3 && message.localizedCaseInsensitiveContains("invalid method") {
-            if friendsListening.isEmpty {
-                await refreshFriendsData()
-            }
-            neighbours = fallbackNeighboursFromFriends(limit: 500)
-            neighboursStatus = AppLocalization.string("Related-listener endpoint unavailable; showing \(neighbours.count) people")
-            scheduleSeparationRefresh()
-        } catch {
-            guard !isCancellation(error) else {
-                neighboursStatus = previousStatus
-                return
-            }
-            handle(error: error)
-            neighboursStatus = AppLocalization.string("Failed to load related listeners")
-        }
-    }
-
-    private func fallbackNeighboursFromFriends(limit: Int) -> [CompatibilityNeighbour] {
-        let capped = min(max(1, limit), 1000)
-        var seen: Set<String> = []
-        var output: [CompatibilityNeighbour] = []
-        output.reserveCapacity(min(capped, friendsListening.count))
-
-        let sorted = friendsListening.sorted {
-            if $0.nowPlaying != $1.nowPlaying {
-                return $0.nowPlaying && !$1.nowPlaying
-            }
-            let lhs = $0.playedAt ?? .distantPast
-            let rhs = $1.playedAt ?? .distantPast
-            if lhs != rhs {
-                return lhs > rhs
-            }
-            return $0.user.localizedCaseInsensitiveCompare($1.user) == .orderedAscending
         }
 
-        for friend in sorted {
-            let trimmedUser = friend.user.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !trimmedUser.isEmpty else { continue }
-            let key = trimmedUser.lowercased()
-            guard !seen.contains(key) else { continue }
-            seen.insert(key)
-            output.append(
-                CompatibilityNeighbour(
-                    id: "friend-\(key)",
-                    user: trimmedUser,
-                    realname: friend.realname,
-                    country: friend.country,
-                    isSubscriber: friend.isSubscriber,
-                    accountType: friend.accountType,
-                    avatarURL: friend.avatarURL,
-                    profileURL: "https://legacy-provider.invalid/user/\(trimmedUser)",
-                    matchScore: nil
-                )
-            )
-            if output.count >= capped {
-                break
-            }
-        }
-        return output
-    }
-
-    private func scheduleSeparationRefresh() {
-        separationTask?.cancel()
-        separationTask = Task { @MainActor in
-            await refreshSeparationDegrees()
-        }
-    }
-
-    private func refreshSeparationDegrees() async {
-        guard isAuthenticated else {
-            separationByUser = [:]
-            separationStatus = AppLocalization.string("Sign in to calculate separation")
-            return
-        }
-        guard let source = api.sessionUsername?.trimmingCharacters(in: .whitespacesAndNewlines), !source.isEmpty else {
-            separationByUser = [:]
-            separationStatus = AppLocalization.string("No source user available")
-            return
-        }
-
-        let targetUsers = visibleTargetUsers(source: source)
-        guard !targetUsers.isEmpty else {
-            separationByUser = [:]
-            separationStatus = AppLocalization.string("No users to compare")
-            return
-        }
-
-        separationStatus = AppLocalization.string("Calculating separation paths...")
-        let results = await bfsDegrees(from: source, targets: targetUsers, maxDepth: quickSeparationDepth, includeContext: true)
-        guard !Task.isCancelled else { return }
-        separationByUser = results.degrees
-        let found = results.degrees.count
-        separationStatus = AppLocalization.string("Found paths for \(found)/\(targetUsers.count) users")
-    }
-
-    private func visibleTargetUsers(source: String) -> [String] {
-        let sourceLower = source.lowercased()
-        var seen: Set<String> = []
-        var targets: [String] = []
-
-        for user in friendsListening.map(\.user) + neighbours.map(\.user) {
-            let trimmed = user.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !trimmed.isEmpty else { continue }
-            let lower = trimmed.lowercased()
-            guard lower != sourceLower else { continue }
-            guard !seen.contains(lower) else { continue }
-            seen.insert(lower)
-            targets.append(trimmed)
-            if targets.count >= 80 { break }
-        }
-        return targets
-    }
-
-    private func bfsDegrees(
-        from source: String,
-        targets: [String],
-        maxDepth: Int,
-        includeContext: Bool
-    ) async -> (degrees: [String: Int], graph: SocialGraphSnapshot?) {
-        var targetMap: [String: String] = [:]
-        for item in targets {
-            targetMap[item.lowercased()] = item
-        }
-        var pending = Set(targetMap.keys)
-        let sourceLower = source.lowercased()
-        var visited: Set<String> = [sourceLower]
-        var queue: [(user: String, depth: Int)] = [(source, 0)]
-        var found: [String: Int] = [:]
-        var parentByUser: [String: String] = [:]
-        var depthByUser: [String: Int] = [sourceLower: 0]
-        var displayByUser: [String: String] = [sourceLower: source]
-        let maxExploredNodes = includeContext ? 1200 : min(10_000, max(2_000, maxDepth * 500))
-
-        while !queue.isEmpty && !pending.isEmpty {
-            guard !Task.isCancelled else { break }
-            let current = queue.removeFirst()
-            if current.depth >= maxDepth { continue }
-            if visited.count > maxExploredNodes { break }
-
-            let neighbors = await friendsOf(user: current.user)
-            for neighbor in neighbors {
-                let lower = neighbor.lowercased()
-                guard !visited.contains(lower) else { continue }
-                visited.insert(lower)
-                let nextDepth = current.depth + 1
-                queue.append((neighbor, nextDepth))
-                parentByUser[lower] = current.user.lowercased()
-                depthByUser[lower] = nextDepth
-                displayByUser[lower] = neighbor
-                if pending.contains(lower) {
-                    if let original = targetMap[lower] {
-                        found[original.lowercased()] = nextDepth
-                    }
-                    pending.remove(lower)
-                }
-            }
-        }
-        let graph = makeSocialGraph(
-            source: source,
-            targetLowerSet: Set(targetMap.keys),
-            parentByUser: parentByUser,
-            depthByUser: depthByUser,
-            displayByUser: displayByUser,
-            includeContext: includeContext
-        )
-        return (found, graph)
-    }
-
-    private func friendsOf(user: String) async -> [String] {
-        let key = user.lowercased()
-        if let cached = friendGraphCache[key] {
-            return cached
-        }
-        do {
-            let fetched = try await api.fetchFriendUsernames(user: user, limit: 120)
-            friendGraphCache[key] = fetched
-            return fetched
-        } catch {
-            return []
-        }
-    }
-
-    private func makeSocialGraph(
-        source: String,
-        targetLowerSet: Set<String>,
-        parentByUser: [String: String],
-        depthByUser: [String: Int],
-        displayByUser: [String: String],
-        includeContext: Bool
-    ) -> SocialGraphSnapshot? {
-        let sourceLower = source.lowercased()
-        guard !depthByUser.isEmpty else { return nil }
-
-        var selected: Set<String> = [sourceLower]
-        for target in targetLowerSet where depthByUser[target] != nil {
-            var cursor: String? = target
-            while let current = cursor {
-                if selected.contains(current) { break }
-                selected.insert(current)
-                cursor = parentByUser[current]
-            }
-        }
-
-        let remainingCapacity = max(0, 220 - selected.count)
-        if includeContext, remainingCapacity > 0 {
-            let extras = depthByUser
-                .sorted { lhs, rhs in
-                    if lhs.value != rhs.value { return lhs.value < rhs.value }
-                    return lhs.key < rhs.key
-                }
-                .map(\.key)
-                .filter { !selected.contains($0) }
-            for key in extras.prefix(remainingCapacity) {
-                selected.insert(key)
-            }
-        }
-
-        let nodes = selected.compactMap { lower -> SocialGraphNode? in
-            guard let degree = depthByUser[lower] else { return nil }
-            let display = displayByUser[lower] ?? lower
-            return SocialGraphNode(
-                id: lower,
-                displayName: display,
-                degree: degree,
-                isTarget: targetLowerSet.contains(lower),
-                isSource: lower == sourceLower
-            )
-        }
-        .sorted {
-            if $0.degree != $1.degree { return $0.degree < $1.degree }
-            return $0.displayName.localizedCaseInsensitiveCompare($1.displayName) == .orderedAscending
-        }
-
-        let edges = selected.compactMap { child -> SocialGraphEdge? in
-            guard let parent = parentByUser[child], selected.contains(parent) else { return nil }
-            return SocialGraphEdge(id: "\(parent)->\(child)", from: parent, to: child)
-        }
-
-        return SocialGraphSnapshot(
-            sourceUser: source,
-            nodes: nodes,
-            edges: edges,
-            generatedAt: Date()
-        )
-    }
-
-    private func isLikelyNowPlaying(playedAt: Date?) -> Bool {
-        guard let playedAt else { return false }
-        let age = Date().timeIntervalSince(playedAt)
-        return age >= 0 && age <= inferredNowPlayingWindow
-    }
-
-    private func inferredNowPlayingState(for friend: CompatibilityFriendListening) -> Bool {
-        if friend.nowPlaying {
-            return true
-        }
-        return isLikelyNowPlaying(playedAt: friend.playedAt)
+        scrobblesStatus = AppLocalization.string("Connect ListenBrainz to load listens")
+        latestScrobbles = []
     }
 
     private func startProgressUpdates() {
@@ -4085,24 +3082,6 @@ final class ScrobbleService: ObservableObject {
         }
     }
 
-    private func startFriendsAutoRefresh() {
-        friendsRefreshTask?.cancel()
-        guard isAuthenticated else { return }
-        friendsRefreshTask = Task { [weak self] in
-            guard let self else { return }
-            while !Task.isCancelled {
-                try? await Task.sleep(nanoseconds: 60_000_000_000)
-                guard !Task.isCancelled else { return }
-                await MainActor.run {
-                    guard self.isAuthenticated else { return }
-                    Task { @MainActor in
-                        await self.refreshFriendsData()
-                    }
-                }
-            }
-        }
-    }
-
     private func progressValue(elapsed: TimeInterval, threshold: TimeInterval) -> Double {
         guard threshold > 0 else { return 0 }
         return min(1.0, max(0, elapsed / threshold))
@@ -4115,7 +3094,6 @@ final class ScrobbleService: ObservableObject {
             if validation.isValid {
                 sessionStatus = AppLocalization.string("Session valid")
                 capabilitiesStatus = formatCapabilities(validation.capabilities)
-                isSubscriber = validation.capabilities.isSubscriber
                 validationSource = validation.fromCache ? "Cache" : "Live"
             } else {
                 signOut()
@@ -4355,38 +3333,6 @@ final class ScrobbleService: ObservableObject {
         return "\(tier), \(radio)"
     }
 
-    private func computeTracksPerDayAverage(_ profile: CompatibilityUserProfile) -> Int? {
-        guard let playcount = profile.playcount,
-              let registeredAt = profile.registeredAt else { return nil }
-        let days = max(1, Int(Date().timeIntervalSince(registeredAt) / 86_400))
-        return playcount / days
-    }
-
-    private func hydrateTopArtistImages(_ artists: [CompatibilityTopArtist]) async -> [CompatibilityTopArtist] {
-        var hydrated: [CompatibilityTopArtist] = []
-        hydrated.reserveCapacity(artists.count)
-        for (index, artist) in artists.enumerated() {
-            if artist.imageURL != nil || index >= 12 {
-                hydrated.append(artist)
-                continue
-            }
-            do {
-                let detail = try await api.fetchArtistDetails(artist: artist.name)
-                hydrated.append(
-                    CompatibilityTopArtist(
-                        id: artist.id,
-                        name: artist.name,
-                        playcount: artist.playcount,
-                        imageURL: detail.imageURL,
-                        url: artist.url
-                    )
-                )
-            } catch {
-                hydrated.append(artist)
-            }
-        }
-        return hydrated
-    }
 }
 
 private extension CompatibilityRecentScrobble {

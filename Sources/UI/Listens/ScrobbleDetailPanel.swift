@@ -1,5 +1,4 @@
 import SwiftUI
-import WebKit
 import AppKit
 import UniformTypeIdentifiers
 
@@ -43,31 +42,6 @@ struct ScrobbleDetailPanel: View {
 
                 if let enrichment = scrobbleService.inspectedOpenEnrichment {
                     openEnrichmentSection(enrichment, metrics: metrics)
-                }
-
-                // Mirror the legacy iOS navigation model here: related content must follow the
-                // entity the user opened, not the artist context we happen to have loaded.
-                if kind == .track, let track = scrobbleService.inspectedTrackDetails {
-                    statGrid(
-                        listeners: track.listeners,
-                        plays: track.playcount,
-                        library: track.userPlaycount,
-                        compact: metrics.isCompact
-                    )
-                    if !track.tags.isEmpty {
-                        tagLinks(title: "Popular tags", tags: Array(track.tags.prefix(7)))
-                    }
-                    if !scrobbleService.inspectedSimilarTracks.isEmpty {
-                        Text("Similar Tracks")
-                            .font(.custom("Avenir Next Medium", size: 17))
-                        similarTracksGrid(scrobbleService.inspectedSimilarTracks, compact: metrics.isCompact)
-                    }
-                }
-
-                if kind == .album, !scrobbleService.inspectedSimilarAlbums.isEmpty {
-                    Text("Similar Albums")
-                        .font(.custom("Avenir Next Medium", size: 17))
-                    similarAlbumsGrid(scrobbleService.inspectedSimilarAlbums, compact: metrics.isCompact)
                 }
 
                 if let artist = scrobbleService.inspectedArtistDetails {
@@ -178,8 +152,8 @@ struct ScrobbleDetailPanel: View {
         ObsessionDraft(
             artist: item.artist,
             track: item.track,
-            album: scrobbleService.inspectedTrackDetails?.album ?? item.album,
-            sourceURL: scrobbleService.inspectedTrackDetails?.url ?? item.url,
+            album: item.album,
+            sourceURL: item.url,
             artworkResolution: detailArtworkResolution,
             artistMBID: scrobbleService.inspectedOpenEntityDetails?.artistMBID,
             recordingMBID: scrobbleService.inspectedOpenEntityDetails?.recordingMBID,
@@ -317,7 +291,7 @@ struct ScrobbleDetailPanel: View {
     private var headerTertiaryText: String? {
         switch kind {
         case .track:
-            if let album = scrobbleService.inspectedTrackDetails?.album ?? item.album {
+            if let album = item.album {
                 return AppLocalization.string("from \(album)")
             }
             return nil
@@ -612,30 +586,6 @@ struct ScrobbleDetailPanel: View {
         }
     }
 
-    private func similarTracksGrid(_ tracks: [CompatibilitySimilarTrack], compact: Bool) -> some View {
-        let columns = compact
-            ? [GridItem(.adaptive(minimum: 118), spacing: 14, alignment: .topLeading)]
-            : [GridItem(.adaptive(minimum: 124), spacing: 16, alignment: .topLeading)]
-
-        return LazyVGrid(columns: columns, alignment: .leading, spacing: 14) {
-            ForEach(tracks.prefix(compact ? 6 : 8)) { track in
-                similarTrackLink(track)
-            }
-        }
-    }
-
-    private func similarAlbumsGrid(_ albums: [CompatibilitySimilarAlbum], compact: Bool) -> some View {
-        let columns = compact
-            ? [GridItem(.adaptive(minimum: 118), spacing: 14, alignment: .topLeading)]
-            : [GridItem(.adaptive(minimum: 124), spacing: 16, alignment: .topLeading)]
-
-        return LazyVGrid(columns: columns, alignment: .leading, spacing: 14) {
-            ForEach(albums.prefix(compact ? 6 : 8)) { album in
-                similarAlbumLink(album)
-            }
-        }
-    }
-
     @ViewBuilder
     private func artwork(size: CGFloat = 180) -> some View {
         if let urlString = detailArtworkURL,
@@ -751,50 +701,6 @@ struct ScrobbleDetailPanel: View {
                 .lineLimit(2)
                 .fixedSize(horizontal: false, vertical: true)
                 .frame(width: 74, alignment: .leading)
-        }
-    }
-
-    private func similarTrackLink(_ similar: CompatibilitySimilarTrack) -> some View {
-        VStack(alignment: .leading, spacing: 4) {
-            resolvedArtworkThumbnail(
-                artist: similar.artist,
-                track: similar.name,
-                target: .track,
-                sourceResolution: similar.artworkResolution,
-                size: 74
-            )
-            Text(similar.name)
-                .font(.custom("Avenir Next Regular", size: 12))
-                .lineLimit(2)
-                .fixedSize(horizontal: false, vertical: true)
-                .frame(width: 92, alignment: .leading)
-            Text(similar.artist)
-                .font(.custom("Avenir Next Medium", size: 11))
-                .foregroundStyle(.secondary)
-                .lineLimit(2)
-                .frame(width: 92, alignment: .leading)
-        }
-    }
-
-    private func similarAlbumLink(_ similar: CompatibilitySimilarAlbum) -> some View {
-        VStack(alignment: .leading, spacing: 4) {
-            resolvedArtworkThumbnail(
-                artist: similar.artist,
-                album: similar.name,
-                target: .album,
-                sourceResolution: similar.artworkResolution,
-                size: 74
-            )
-            Text(similar.name)
-                .font(.custom("Avenir Next Regular", size: 12))
-                .lineLimit(2)
-                .fixedSize(horizontal: false, vertical: true)
-                .frame(width: 92, alignment: .leading)
-            Text(similar.artist)
-                .font(.custom("Avenir Next Medium", size: 11))
-                .foregroundStyle(.secondary)
-                .lineLimit(2)
-                .frame(width: 92, alignment: .leading)
         }
     }
 

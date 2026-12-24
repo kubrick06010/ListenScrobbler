@@ -673,7 +673,7 @@ final class ScrobbleServiceTests: XCTestCase {
     }
 
     @MainActor
-    func testCompatibilityJobsAreHeldWhileSignedOutAndSubmittedAfterSignIn() async {
+    func testCompatibilityJobsAreHeldWhileSignedOut() async {
         // Given a queue file from an older build, whose tracks load as
         // compatibility jobs, and a user who only has ListenBrainz.
         let api = MockAPI()
@@ -697,13 +697,6 @@ final class ScrobbleServiceTests: XCTestCase {
         XCTAssertEqual(service.queueSubmitAttempts, 0)
         XCTAssertNil(service.lastSubmittedAt)
         XCTAssertFalse(service.isRetryScheduled)
-
-        // When the user signs in to the compatibility service.
-        await service.signIn(username: "tester", password: "password")
-        await service.submitQueued()
-
-        XCTAssertEqual(api.scrobbledTracks.map(\.title), ["Legacy"])
-        XCTAssertTrue(service.queuedSubmissionJobs.isEmpty)
     }
 
     @MainActor
@@ -1677,7 +1670,11 @@ final class ScrobbleServiceTests: XCTestCase {
             queueStore: InMemoryQueueStore(), sleepLatch: SleepLatch(), monitor: monitor
         )
         await service.refreshScrobbles()
-        await service.toggleLove(scrobble: try XCTUnwrap(service.latestScrobbles.first))
+        let listen = try XCTUnwrap(service.latestScrobbles.first)
+        await service.toggleListenBrainzLove(
+            title: listen.track, artist: listen.artist, album: listen.album,
+            recordingMbid: nil, recordingMsid: nil, currentlyLoved: listen.loved, sourceScrobbleID: listen.id
+        )
         await service.refreshScrobbles()
         XCTAssertEqual(service.latestScrobbles.map(\.loved), [true])
 
@@ -1901,10 +1898,9 @@ final class ScrobbleServiceTests: XCTestCase {
     }
 
     @MainActor
-    func testCurrentTrackDetailsExcludeCredentialedCompatibilityArtworkWhenSignedOut() async {
+    func testCurrentTrackLoadsOpenMetadataWithoutArtwork() async {
         let api = MockAPI()
         api.isAuthenticated = false
-        api.trackImageURL = "https://example.test/track-artwork.jpg"
         let monitor = TestMonitor()
         let musicBrainz = MusicBrainzService(urlSession: makeMockedSession { request in
             let response = HTTPURLResponse(
@@ -1937,8 +1933,7 @@ final class ScrobbleServiceTests: XCTestCase {
 
         monitor.emit(.trackStarted(makeTrack(duration: 180)))
         for _ in 0..<100 {
-            if service.currentTrackDetails != nil,
-               service.currentArtistDetails != nil,
+            if service.currentArtistDetails != nil,
                service.currentOpenEntityDetails != nil {
                 break
             }
@@ -1946,21 +1941,16 @@ final class ScrobbleServiceTests: XCTestCase {
         }
 
         XCTAssertFalse(service.isAuthenticated)
-        XCTAssertEqual(service.currentTrackDetails?.name, "Track")
         XCTAssertEqual(service.currentArtistDetails?.name, "Artist")
         XCTAssertEqual(service.currentOpenEntityDetails?.artistName, "Artist")
         XCTAssertNil(service.currentTrackArtworkURL)
         XCTAssertNil(service.currentTrackArtworkResolution)
-        XCTAssertEqual(api.trackDetailRequests.count, 1)
-        XCTAssertEqual(api.artistDetailRequests.count, 1)
         withExtendedLifetime(service) {}
     }
 
     @MainActor
     func testConcurrentArtworkRequestsShareOneCredentialFreeProviderLookup() async {
         let api = MockAPI()
-        api.trackImageURL = "https://example.test/shared-track-artwork.jpg"
-        api.trackDetailDelayNanoseconds = 50_000_000
         let coverURL = "https://cover.example/shared-album.jpg"
         let musicBrainz = MusicBrainzService(
             urlSession: makeMockedSession { request in
@@ -2016,7 +2006,6 @@ final class ScrobbleServiceTests: XCTestCase {
 
         XCTAssertEqual(results, [coverURL, coverURL])
         XCTAssertEqual(MockURLProtocol.requests.filter { $0.url?.path == "/ws/2/recording" }.count, 1)
-        XCTAssertEqual(api.trackDetailRequests.count, 0)
         withExtendedLifetime(service) {}
     }
 
@@ -2711,12 +2700,8 @@ private final class MockAPI: CompatibilityAPI {
     var nowPlayingTracks: [Track] = []
     var isConfigured: Bool = true
     var isAuthenticated: Bool = true
-    var trackImageURL: String?
-    var trackDetailDelayNanoseconds: UInt64 = 0
     var sessionUsername: String?
     var scrobbledTracks: [Track] = []
-    var trackDetailRequests: [(artist: String, track: String)] = []
-    var artistDetailRequests: [String] = []
     var scrobbleFailuresRemaining: Int
     var scrobbleAttempts = 0
     /// When set, each scrobble suspends until the gate releases a permit.
@@ -2735,13 +2720,6 @@ private final class MockAPI: CompatibilityAPI {
 
     init(scrobbleFailuresRemaining: Int = 0) {
         self.scrobbleFailuresRemaining = scrobbleFailuresRemaining
-    }
-
-    func authenticate(username: String, password: String) async throws -> CompatibilitySession {
-        _ = password
-        sessionUsername = username
-        isAuthenticated = true
-        return CompatibilitySession(name: "tester", key: "session")
     }
 
     func restoreSession(_ session: CompatibilitySession) {
@@ -2778,144 +2756,6 @@ private final class MockAPI: CompatibilityAPI {
         scrobbledTracks.append(track)
     }
 
-    func love(track: String, artist: String) async throws {
-        _ = track
-        _ = artist
-    }
-
-    func unlove(track: String, artist: String) async throws {
-        _ = track
-        _ = artist
-    }
-
-    func fetchTrackDetails(artist: String, track: String) async throws -> CompatibilityTrackDetails {
-        trackDetailRequests.append((artist: artist, track: track))
-        if trackDetailDelayNanoseconds > 0 {
-            try await Task.sleep(nanoseconds: trackDetailDelayNanoseconds)
-        }
-        return CompatibilityTrackDetails(
-            name: track,
-            artist: artist,
-            album: "Album",
-            imageURL: trackImageURL,
-            listeners: 1,
-            playcount: 1,
-            userPlaycount: 1,
-            url: nil,
-            summary: nil,
-            tags: []
-        )
-    }
-
-    func fetchArtistDetails(artist: String) async throws -> CompatibilityArtistDetails {
-        artistDetailRequests.append(artist)
-        return CompatibilityArtistDetails(
-            name: artist,
-            imageURL: nil,
-            listeners: 1,
-            playcount: 1,
-            userPlaycount: 1,
-            url: nil,
-            summary: nil,
-            tags: [],
-            similarArtists: []
-        )
-    }
-
-    func fetchSimilarTracks(artist: String, track: String, limit: Int) async throws -> [CompatibilitySimilarTrack] {
-        _ = limit
-        return [CompatibilitySimilarTrack(id: "similar-track", name: track, artist: artist, imageURL: nil, url: nil)]
-    }
-
-    func fetchSimilarAlbums(artist: String, album: String, limit: Int) async throws -> [CompatibilitySimilarAlbum] {
-        _ = limit
-        return [CompatibilitySimilarAlbum(id: "similar-album", name: album, artist: artist, imageURL: nil, url: nil)]
-    }
-
-    func fetchUserProfile() async throws -> CompatibilityUserProfile {
-        CompatibilityUserProfile(
-            name: "tester",
-            realname: nil,
-            playcount: 1,
-            artistCount: 1,
-            trackCount: 1,
-            albumCount: 1,
-            country: nil,
-            url: nil,
-            imageURL: nil,
-            registeredAt: nil,
-            accountType: nil
-        )
-    }
-
-    func fetchRecentScrobbles(limit: Int) async throws -> [CompatibilityRecentScrobble] {
-        [CompatibilityRecentScrobble(
-            id: "test",
-            track: "Track",
-            artist: "Artist",
-            album: "Album",
-            imageURL: nil,
-            url: nil,
-            loved: false,
-            playedAt: .now,
-            nowPlaying: false,
-            recordingMbid: nil,
-            recordingMsid: nil
-        )]
-    }
-
-    func fetchFriendsListening(limit: Int) async throws -> [CompatibilityFriendListening] {
-        [CompatibilityFriendListening(
-            id: "friend",
-            user: "friend",
-            realname: nil,
-            country: nil,
-            isSubscriber: false,
-            accountType: nil,
-            avatarURL: nil,
-            track: "Track",
-            artist: "Artist",
-            imageURL: nil,
-            playedAt: .now,
-            nowPlaying: true
-        )]
-    }
-
-    func fetchNeighbours(limit: Int) async throws -> [CompatibilityNeighbour] {
-        _ = limit
-        return [CompatibilityNeighbour(
-            id: "neighbour",
-            user: "neighbour",
-            realname: nil,
-            country: nil,
-            isSubscriber: false,
-            accountType: nil,
-            avatarURL: nil,
-            profileURL: nil,
-            matchScore: nil
-        )]
-    }
-
-    func fetchFriendUsernames(user: String, limit: Int) async throws -> [String] {
-        _ = user
-        _ = limit
-        return ["friend"]
-    }
-
-    func fetchTopArtists(period: CompatibilityTopArtistPeriod, limit: Int) async throws -> [CompatibilityTopArtist] {
-        _ = period
-        _ = limit
-        return [CompatibilityTopArtist(id: "artist", name: "Artist", playcount: 10, imageURL: nil, url: nil)]
-    }
-
-    func fetchGlobalTopArtists(limit: Int) async throws -> [String] {
-        _ = limit
-        return ["Artist", "Another Artist"]
-    }
-
-    func fetchLovedTracksCount() async throws -> Int? {
-        0
-    }
 }
 
 private final class TestMonitor: PlayerMonitor {

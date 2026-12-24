@@ -9,7 +9,13 @@
 - VoiceOver skips decorative artwork and stays inside an open detail panel.
 - The iOS Discover screen names its search button and reads each figure with its
   label.
-- Reduce Motion also applies to the separation graph and the iOS introduction.
+- Reduce Motion also applies to the iOS introduction.
+
+### Removed
+
+- Screens that could no longer be opened, and the client for the service used
+  before ListenBrainz, whose address did not exist. Listens that old versions
+  queued for that service still load and can be sent to ListenBrainz.
 
 ## 1.2.0 - 2026-12-24
 

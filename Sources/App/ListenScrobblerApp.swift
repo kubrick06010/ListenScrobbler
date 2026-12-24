@@ -481,8 +481,7 @@ private struct MenuBarPanel: View {
     }
 
     private var trackTitle: String {
-        scrobbleService.currentTrackDetails?.name
-            ?? scrobbleService.currentTrack?.title
+        scrobbleService.currentTrack?.title
             ?? AppLocalization.string("No track playing")
     }
 
@@ -493,8 +492,8 @@ private struct MenuBarPanel: View {
                 ?? AppLocalization.string("Waiting for playback")
         }
 
-        let artist = scrobbleService.currentTrackDetails?.artist ?? currentTrack.artist
-        if let album = scrobbleService.currentTrackDetails?.album ?? currentTrack.album, !album.isEmpty {
+        let artist = currentTrack.artist
+        if let album = currentTrack.album, !album.isEmpty {
             return "\(artist) — \(album)"
         }
         return artist

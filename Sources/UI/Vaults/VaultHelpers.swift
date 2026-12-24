@@ -1,5 +1,4 @@
 import SwiftUI
-import WebKit
 import AppKit
 import UniformTypeIdentifiers
 
@@ -42,8 +41,8 @@ func pinRecordingMBID(for entry: ObsessionEntry, scrobbleService: ScrobbleServic
 
 @MainActor
 func currentTrackMatches(_ entry: ObsessionEntry, scrobbleService: ScrobbleService) -> Bool {
-    let currentTrack = scrobbleService.currentTrackDetails?.name ?? scrobbleService.currentTrack?.title
-    let currentArtist = scrobbleService.currentTrackDetails?.artist ?? scrobbleService.currentTrack?.artist
+    let currentTrack = scrobbleService.currentTrack?.title
+    let currentArtist = scrobbleService.currentTrack?.artist
     return currentTrack?.caseInsensitiveCompare(entry.track) == .orderedSame &&
         currentArtist?.caseInsensitiveCompare(entry.artist) == .orderedSame
 }

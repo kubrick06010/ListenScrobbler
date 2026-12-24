@@ -1,5 +1,4 @@
 import SwiftUI
-import WebKit
 import AppKit
 import UniformTypeIdentifiers
 
@@ -138,8 +137,8 @@ struct ShareComposerView: View {
     }
 
     private func currentTrackMatches(artist: String, track: String?) -> Bool {
-        let currentArtist = scrobbleService.currentTrackDetails?.artist ?? scrobbleService.currentTrack?.artist
-        let currentTrack = scrobbleService.currentTrackDetails?.name ?? scrobbleService.currentTrack?.title
+        let currentArtist = scrobbleService.currentTrack?.artist
+        let currentTrack = scrobbleService.currentTrack?.title
         guard currentArtist?.caseInsensitiveCompare(artist) == .orderedSame else { return false }
         guard let track else { return true }
         return currentTrack?.caseInsensitiveCompare(track) == .orderedSame

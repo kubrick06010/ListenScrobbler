@@ -1,5 +1,4 @@
 import SwiftUI
-import WebKit
 import AppKit
 import UniformTypeIdentifiers
 
@@ -25,38 +24,6 @@ struct ChartsView: View {
                     listenBrainzCharts(metrics: metrics)
                     listenBrainzArtistOrigins(metrics: metrics)
                     listenBrainzArtistAffinity(metrics: metrics)
-
-                    if !scrobbleService.weeklyTopArtists.isEmpty {
-                        Text("\(scrobbleService.weeklyTopArtists.count) Artists")
-                            .font(.custom("Avenir Next Demi Bold", size: metrics.sectionCountFont))
-
-                        LazyVGrid(columns: metrics.cardColumns, alignment: .leading, spacing: 16) {
-                            ForEach(scrobbleService.weeklyTopArtists.prefix(8)) { artist in
-                                VStack(alignment: .leading, spacing: 6) {
-                                    resolvedCover(
-                                        artist: artist.name,
-                                        track: nil,
-                                        album: nil,
-                                        target: .artist,
-                                        sourceResolution: artist.artworkResolution,
-                                        size: metrics.coverSize,
-                                        placeholder: artist.name
-                                    )
-                                    Text(artist.name)
-                                        .font(.custom("Avenir Next Medium", size: metrics.cardTitleFont))
-                                        .lineLimit(2)
-                                        .fixedSize(horizontal: false, vertical: true)
-                                    Text("\(AppLocalization.integer(artist.playcount ?? 0)) listens")
-                                        .font(.custom("Avenir Next Regular", size: metrics.cardMetaFont))
-                                        .foregroundStyle(.secondary)
-                                }
-                                .rowButton {
-                                    onOpenArtist(artist.name)
-                                }
-                            }
-                        }
-                        .appPanelStyle()
-                    }
 
                     if !scrobbleService.latestScrobbles.isEmpty {
                         recentListensTitle("\(topAlbums.count) Albums", metrics: metrics)

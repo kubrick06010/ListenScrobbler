@@ -1,5 +1,4 @@
 import SwiftUI
-import WebKit
 import AppKit
 import UniformTypeIdentifiers
 
@@ -97,7 +96,7 @@ struct DashboardView: View {
         }
         .task(id: dashboardMoodKey) {
             let palette = await MoodPaletteEngine.resolvePalette(
-                trackTags: scrobbleService.currentTrackDetails?.tags ?? [],
+                trackTags: [],
                 artistTags: scrobbleService.currentArtistDetails?.tags ?? [],
                 artworkURL: dashboardHeroImageURL
             )
@@ -267,7 +266,7 @@ struct DashboardView: View {
 
     private func trackSummary(_ nowPlaying: Track, metrics: DashboardMetrics) -> some View {
         VStack(alignment: .leading, spacing: 6) {
-            Text(scrobbleService.currentTrackDetails?.name ?? nowPlaying.title)
+            Text(nowPlaying.title)
                 .font(.custom("Avenir Next Demi Bold", size: metrics.titleFont))
                 .lineLimit(metrics.isNarrow ? 4 : 3)
                 .rowButton {
@@ -280,11 +279,11 @@ struct DashboardView: View {
                             openDetailForCurrentTrack(nowPlaying)
                         }
                 )
-            Text("by \(scrobbleService.currentTrackDetails?.artist ?? nowPlaying.artist)")
+            Text("by \(nowPlaying.artist)")
                 .font(.custom("Avenir Next Demi Bold", size: metrics.subtitleFont))
                 .foregroundStyle(.secondary)
                 .lineLimit(metrics.isNarrow ? 3 : 2)
-            if let album = scrobbleService.currentTrackDetails?.album ?? nowPlaying.album {
+            if let album = nowPlaying.album {
                 Text("from \(album)")
                     .font(.custom("Avenir Next Medium", size: metrics.bodyFont))
                     .foregroundStyle(.secondary)
@@ -347,8 +346,7 @@ struct DashboardView: View {
             )
             statColumn(
                 "Track plays in your library",
-                scrobbleService.currentTrackDetails?.userPlaycount
-                    ?? scrobbleService.currentOpenEnrichment?.userRecordingListenCount
+                scrobbleService.currentOpenEnrichment?.userRecordingListenCount
             )
         }
     }
@@ -539,25 +537,14 @@ struct DashboardView: View {
     private func trackInsightsCard(fontSize: CGFloat) -> some View {
         let fragments = trackInsightFragments()
         let openEditorial = scrobbleService.currentOpenEntityDetails?.editorialInformation
-        let compatibilitySummary = scrobbleService.currentTrackDetails?.summary?.nilIfBlank
         return Group {
-            if !fragments.isEmpty || openEditorial != nil || compatibilitySummary != nil {
+            if !fragments.isEmpty || openEditorial != nil {
                 VStack(alignment: .leading, spacing: 12) {
                     if !fragments.isEmpty {
                         Text(fragments.joined(separator: " "))
                             .font(.custom("Avenir Next Medium", size: fontSize))
                     }
-                    if let compatibilitySummary {
-                        editorialSummary(
-                            EditorialInformation(
-                                summary: compatibilitySummary,
-                                sourceURL: scrobbleService.currentTrackDetails?.url.flatMap(URL.init(string:)),
-                                level: .track,
-                                provider: .compatibilityAPI
-                            ),
-                            fontSize: fontSize
-                        )
-                    } else if let openEditorial {
+                    if let openEditorial {
                         editorialSummary(openEditorial, fontSize: fontSize)
                     }
                 }
@@ -602,10 +589,9 @@ struct DashboardView: View {
     private func trackInsightFragments() -> [String] {
         let artistPlays = scrobbleService.currentArtistDetails?.userPlaycount
             ?? scrobbleService.currentOpenEnrichment?.userArtistListenCount
-        let trackPlays = scrobbleService.currentTrackDetails?.userPlaycount
-            ?? scrobbleService.currentOpenEnrichment?.userRecordingListenCount
-        let artist = scrobbleService.currentTrackDetails?.artist ?? scrobbleService.currentTrack?.artist ?? AppLocalization.string("this artist")
-        let track = scrobbleService.currentTrackDetails?.name ?? scrobbleService.currentTrack?.title ?? AppLocalization.string("this track")
+        let trackPlays = scrobbleService.currentOpenEnrichment?.userRecordingListenCount
+        let artist = scrobbleService.currentTrack?.artist ?? AppLocalization.string("this artist")
+        let track = scrobbleService.currentTrack?.title ?? AppLocalization.string("this track")
         var fragments: [String] = []
         if let publicPlays = scrobbleService.currentOpenEnrichment?.globalRecordingListenCount {
             let key = publicPlays == 1
@@ -774,9 +760,9 @@ struct DashboardView: View {
 
     private func openDetailForCurrentTrack(_ nowPlaying: Track) {
         onOpenTrackDetail(
-            scrobbleService.currentTrackDetails?.name ?? nowPlaying.title,
-            scrobbleService.currentTrackDetails?.artist ?? nowPlaying.artist,
-            scrobbleService.currentTrackDetails?.album ?? nowPlaying.album,
+            nowPlaying.title,
+            nowPlaying.artist,
+            nowPlaying.album,
             dashboardTrackImageURL
         )
     }
@@ -784,10 +770,10 @@ struct DashboardView: View {
     private func shareDraft(for track: Track) -> ShareDraft {
         ShareDraft(
             kind: .track,
-            artist: scrobbleService.currentTrackDetails?.artist ?? track.artist,
-            track: scrobbleService.currentTrackDetails?.name ?? track.title,
-            album: scrobbleService.currentTrackDetails?.album ?? track.album,
-            sourceURL: scrobbleService.currentTrackDetails?.url,
+            artist: track.artist,
+            track: track.title,
+            album: track.album,
+            sourceURL: nil,
             artworkResolution: dashboardTrackArtworkResolution,
             artistMBID: scrobbleService.currentOpenEntityDetails?.artistMBID,
             recordingMBID: scrobbleService.currentOpenEntityDetails?.recordingMBID,
@@ -797,10 +783,10 @@ struct DashboardView: View {
 
     private func obsessionDraft(for track: Track) -> ObsessionDraft {
         ObsessionDraft(
-            artist: scrobbleService.currentTrackDetails?.artist ?? track.artist,
-            track: scrobbleService.currentTrackDetails?.name ?? track.title,
-            album: scrobbleService.currentTrackDetails?.album ?? track.album,
-            sourceURL: scrobbleService.currentTrackDetails?.url,
+            artist: track.artist,
+            track: track.title,
+            album: track.album,
+            sourceURL: nil,
             artworkResolution: dashboardTrackArtworkResolution,
             artistMBID: scrobbleService.currentOpenEntityDetails?.artistMBID,
             recordingMBID: scrobbleService.currentOpenEntityDetails?.recordingMBID,
@@ -819,7 +805,6 @@ struct DashboardView: View {
             scrobbleService.currentTrack?.title ?? "",
             scrobbleService.currentTrack?.artist ?? "",
             dashboardHeroImageURL ?? "",
-            (scrobbleService.currentTrackDetails?.tags ?? []).joined(separator: "|"),
             (scrobbleService.currentArtistDetails?.tags ?? []).joined(separator: "|")
         ].joined(separator: "::")
     }
@@ -834,8 +819,7 @@ struct DashboardView: View {
     }
 
     private var dashboardTags: [String] {
-        let legacy = (scrobbleService.currentArtistDetails?.tags ?? []) +
-            (scrobbleService.currentTrackDetails?.tags ?? [])
+        let legacy = scrobbleService.currentArtistDetails?.tags ?? []
         let open = scrobbleService.currentOpenEntityDetails?.tags ?? []
         return (legacy + open).uniquedCaseInsensitive()
     }
