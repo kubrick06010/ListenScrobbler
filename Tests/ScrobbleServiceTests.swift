@@ -224,6 +224,34 @@ final class ScrobbleServiceTests: XCTestCase {
         XCTAssertEqual(service.queuedScrobbles.map(\.id), [original.id])
     }
 
+    /// Recorded from Spotify: the title changes between the start and the pause.
+    @MainActor
+    func testATrackThatSpotifyRenamesWhilePlayingIsNotCountedTwice() async throws {
+        let monitor = TestMonitor()
+        let service = makePlaybackService(monitor: monitor)
+        func spotify(_ title: String, duration: TimeInterval, playedFor seconds: TimeInterval = 0) -> Track {
+            Track(title: title, artist: "Artist", album: nil, duration: duration,
+                  startedAt: Date().addingTimeInterval(-seconds), sourceApp: "Spotify")
+        }
+        let original = spotify("Song", duration: 213.573, playedFor: 120)
+        monitor.emit(.trackStarted(original))
+        monitor.emit(.paused(sourceApp: "Spotify"))
+        await settlePlayerEvents()
+
+        monitor.emit(.playing(spotify("Song - 2022 Remaster", duration: 213.56), position: 121))
+        await settlePlayerEvents()
+        XCTAssertEqual(service.currentTrack?.id, original.id)
+        XCTAssertGreaterThanOrEqual(service.elapsedForCurrentTrack, 120)
+        XCTAssertEqual(service.queuedScrobbles.map(\.id), [original.id])
+
+        // Another version that starts from the beginning is a track of its own.
+        let other = spotify("Song - Live", duration: 213.56)
+        monitor.emit(.playing(other, position: 0))
+        await settlePlayerEvents()
+        XCTAssertEqual(service.currentTrack?.id, other.id)
+        XCTAssertLessThan(service.elapsedForCurrentTrack, 5)
+    }
+
     @MainActor
     func testResumingAnAlreadyCountedLongTrackDoesNotQueueItTwice() async throws {
         // Given a 10 minute track that passed its 4 minute threshold before being paused.

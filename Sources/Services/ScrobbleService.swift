@@ -2597,7 +2597,8 @@ final class ScrobbleService: ObservableObject {
     private func handleTrackStarted(_ track: Track, position: TimeInterval?) {
         // Players send the same "Playing" notification for a new track, a resume
         // and a replay, so only the playback state here can tell them apart.
-        if let currentTrack, isSamePlayback(currentTrack, track),
+        if let currentTrack,
+           isSamePlayback(currentTrack, track) || isRenamed(currentTrack, track, position: position),
            !hasPlayedThrough(currentTrack), !isBackAtTheBeginning(position) {
             if playbackState == "Paused" {
                 handleResumed()
@@ -2678,6 +2679,16 @@ final class ScrobbleService: ObservableObject {
             && (lhs.album ?? "") == (rhs.album ?? "")
             && abs(lhs.duration - rhs.duration) <= durationTolerance
             && canonicalPlayerName(lhs.sourceApp) == canonicalPlayerName(rhs.sourceApp)
+    }
+
+    /// Spotify may start a track under one title and go on under another, such as
+    /// "Song" and "Song - 2022 Remaster", when it plays a different release of it.
+    private func isRenamed(_ current: Track, _ track: Track, position: TimeInterval?) -> Bool {
+        guard let position, position > 5 else { return false }
+        return current.artist == track.artist
+            && abs(current.duration - track.duration) <= 1
+            && canonicalPlayerName(current.sourceApp) == canonicalPlayerName(track.sourceApp)
+            && (track.title.hasPrefix(current.title) || current.title.hasPrefix(track.title))
     }
 
     /// Music.app may post both its own and the legacy iTunes notification.
