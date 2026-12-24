@@ -51,7 +51,6 @@ The current obsession flow is also local-first:
 - Add richer MusicBrainz enrichment and metadata quality indicators.
 - Add share summary cards for exported bundles.
 - Add optional ListenBrainz pin import for obsessions.
-- Add playlist import/export around JSPF-compatible structures.
 - Add local library resolution with unresolved MBID reporting.
 - Add privacy controls before any automated friend/activity capture.
 

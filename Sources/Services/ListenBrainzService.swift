@@ -268,6 +268,8 @@ enum ListenBrainzError: LocalizedError, Equatable {
     case missingToken
     case invalidToken
     case invalidResponse
+    /// The server has no way to tell whose token this is.
+    case cannotCheckToken
     case rateLimited(retryAfter: TimeInterval?)
     case api(message: String)
     case transport(message: String)
@@ -278,7 +280,7 @@ enum ListenBrainzError: LocalizedError, Equatable {
             return AppLocalization.string("ListenBrainz token is missing.")
         case .invalidToken:
             return AppLocalization.string("ListenBrainz token is invalid.")
-        case .invalidResponse:
+        case .invalidResponse, .cannotCheckToken:
             return AppLocalization.string("Unexpected response from ListenBrainz.")
         case let .rateLimited(retryAfter):
             if let retryAfter {
@@ -296,15 +298,53 @@ enum ListenBrainzError: LocalizedError, Equatable {
     }
 }
 
+/// A failed listen submission with what the server said about it, for callers
+/// that decide whether and when to send the listen again.
+struct ListenBrainzRequestFailure: LocalizedError, Equatable {
+    let error: ListenBrainzError
+    /// `nil` when there was no HTTP response, for example without a network.
+    var statusCode: Int?
+    /// Seconds the server asked to wait, from `Retry-After` or, for a 429,
+    /// from ListenBrainz's own `X-RateLimit-Reset-In`.
+    var retryAfter: TimeInterval?
+    /// ListenBrainz itself answered 400: this listen is never going to be
+    /// accepted. A 400 without its JSON error, such as one from a proxy or a
+    /// captive portal, does not count.
+    var isPermanentRejection = false
+
+    var errorDescription: String? { error.errorDescription }
+}
+
 final class ListenBrainzSettingsStore {
     private let defaults: UserDefaults
     private let tokenStore: ListenBrainzTokenStoring
+    private let tokenFlagIsAuthoritative: Bool
     private let settingsKey = "listenbrainz.settings"
     private let tokenAvailableKey = "listenbrainz.token-available"
 
-    init(defaults: UserDefaults = .standard, tokenStore: ListenBrainzTokenStoring = ListenBrainzTokenStore()) {
+    #if os(iOS)
+    static let platformTokenFlagIsAuthoritative = false
+    static func makePlatformTokenStore() -> ListenBrainzTokenStoring {
+        ListenBrainzKeychainTokenStore(
+            keychain: KeychainSecretItem(service: "org.listenscrobbler.app.ios", account: "listenbrainz-token")
+        )
+    }
+    #else
+    static let platformTokenFlagIsAuthoritative = true
+    static func makePlatformTokenStore() -> ListenBrainzTokenStoring { ListenBrainzTokenStore() }
+    #endif
+
+    /// - Parameter tokenFlagIsAuthoritative: Whether the stored flag alone is
+    ///   enough to report a token. Not on iOS, where a backup restored on
+    ///   another device brings the flag but not the Keychain item.
+    init(
+        defaults: UserDefaults = .standard,
+        tokenStore: ListenBrainzTokenStoring = ListenBrainzSettingsStore.makePlatformTokenStore(),
+        tokenFlagIsAuthoritative: Bool = ListenBrainzSettingsStore.platformTokenFlagIsAuthoritative
+    ) {
         self.defaults = defaults
         self.tokenStore = tokenStore
+        self.tokenFlagIsAuthoritative = tokenFlagIsAuthoritative
     }
 
     func load() -> ListenBrainzSettings {
@@ -325,7 +365,15 @@ final class ListenBrainzSettingsStore {
     }
 
     func hasStoredToken() -> Bool {
-        defaults.bool(forKey: tokenAvailableKey) || token() != nil
+        let flag = defaults.bool(forKey: tokenAvailableKey)
+        if flag, tokenFlagIsAuthoritative { return true }
+        do {
+            return try tokenStore.readToken() != nil
+        } catch {
+            // Unreadable is not the same as missing, for example before the
+            // device is unlocked for the first time.
+            return flag
+        }
     }
 
     func saveToken(_ token: String) throws {
@@ -343,6 +391,7 @@ final class ListenBrainzTokenStore: ListenBrainzTokenStoring {
     private let fileManager: FileManager
     private let tokenFileURL: URL
     private let legacyTokenFileURLs: [URL]
+    private let legacyTokenHandledURL: URL
 
     init(fileManager: FileManager = .default, appSupportRoot: URL? = nil) {
         self.fileManager = fileManager
@@ -359,6 +408,7 @@ final class ListenBrainzTokenStore: ListenBrainzTokenStoring {
         )
         try? fileManager.setAttributes([.posixPermissions: 0o700], ofItemAtPath: dir.path)
         self.tokenFileURL = dir.appendingPathComponent("listenbrainz-token")
+        self.legacyTokenHandledURL = dir.appendingPathComponent("legacy-listenbrainz-token-handled")
         self.legacyTokenFileURLs = [
             appSupport
                 .appendingPathComponent("OpenScrobbler", isDirectory: true)
@@ -392,18 +442,26 @@ final class ListenBrainzTokenStore: ListenBrainzTokenStoring {
     }
 
     func deleteToken() throws {
-        guard fileManager.fileExists(atPath: tokenFileURL.path) else {
-            return
-        }
         do {
-            try fileManager.removeItem(at: tokenFileURL)
+            // The file of the earlier app stays where it is, so remember not to
+            // copy its token back. Removing the token matters more than that.
+            let note = Result {
+                if legacyTokenFileURLs.contains(where: { fileManager.fileExists(atPath: $0.path) }) {
+                    try Data().write(to: legacyTokenHandledURL)
+                }
+            }
+            if fileManager.fileExists(atPath: tokenFileURL.path) {
+                try fileManager.removeItem(at: tokenFileURL)
+            }
+            try note.get()
         } catch {
             throw ListenBrainzError.invalidResponse
         }
     }
 
     private func migrateLegacyTokenIfNeeded() {
-        guard !fileManager.fileExists(atPath: tokenFileURL.path) else { return }
+        guard !fileManager.fileExists(atPath: tokenFileURL.path),
+              !fileManager.fileExists(atPath: legacyTokenHandledURL.path) else { return }
         for legacyTokenFileURL in legacyTokenFileURLs {
             guard fileManager.fileExists(atPath: legacyTokenFileURL.path) else { continue }
             do {
@@ -491,19 +549,34 @@ final class ListenBrainzService {
 
     func validate() async throws -> ListenBrainzValidation {
         guard let token else { throw ListenBrainzError.missingToken }
-        let url = settings.baseURL.appendingPathComponent("1/validate-token")
+        let validation = try await validate(token: token, baseURL: settings.baseURL)
+        var updated = settings
+        updated.username = validation.username
+        settingsStore.save(updated)
+        return validation
+    }
+
+    /// Checks a token without saving anything, so trying a new one can never
+    /// cost the user the one that works.
+    func validate(token: String, baseURL: URL) async throws -> ListenBrainzValidation {
+        let url = baseURL.appendingPathComponent("1/validate-token")
         var request = URLRequest(url: url)
         request.setValue("Token \(token)", forHTTPHeaderField: "Authorization")
 
-        let (data, response) = try await urlSession.data(for: request)
-        try validateHTTP(response: response, data: data)
-        let decoded = try JSONDecoder().decode(ValidateTokenResponse.self, from: data)
+        let (data, response) = try await data(for: request)
+        if let failure = requestFailure(response: response, data: data) {
+            let isUnsupported = [404, 405, 501].contains(failure.statusCode ?? 0)
+            throw isUnsupported ? ListenBrainzError.cannotCheckToken : failure.error
+        }
+        guard let decoded = try? JSONDecoder().decode(ValidateTokenResponse.self, from: data) else {
+            // From ListenBrainz itself this can only be a page of the network,
+            // such as a hotel login. Compatible servers may answer their own way.
+            let isListenBrainz = baseURL.host?.lowercased() == ListenBrainzSettings.default.baseURL.host
+            throw isListenBrainz ? ListenBrainzError.invalidResponse : ListenBrainzError.cannotCheckToken
+        }
         guard decoded.valid else {
             throw ListenBrainzError.invalidToken
         }
-        var updated = settings
-        updated.username = decoded.userName
-        settingsStore.save(updated)
         return ListenBrainzValidation(
             isValid: true,
             username: decoded.userName,
@@ -523,8 +596,22 @@ final class ListenBrainzService {
     }
 
     func submitListen(_ track: Track) async throws {
-        guard isReadyForListenSubmission else { return }
+        // Returning quietly here would look like a successful submission and
+        // the caller would discard the listen.
+        guard isReadyForListenSubmission else { throw ListenBrainzError.missingToken }
         _ = try await submit(listenType: "single", track: track, includeTimestamp: true)
+    }
+
+    /// Same request as `submitListen(_:)`, but every `ListenBrainzError` is
+    /// thrown as a `ListenBrainzRequestFailure` that carries it together with
+    /// the status code and the wait the server asked for.
+    func submitListenReportingFailure(_ track: Track) async throws {
+        do {
+            guard isReadyForListenSubmission else { throw ListenBrainzError.missingToken }
+            _ = try await submit(listenType: "single", track: track, includeTimestamp: true, reportsFailure: true)
+        } catch let error as ListenBrainzError {
+            throw ListenBrainzRequestFailure(error: error)
+        }
     }
 
     func fetchStatsSnapshot(username: String, range: ListenBrainzStatsRange, count: Int = 25) async throws -> ListenBrainzStatsSnapshot {
@@ -580,6 +667,19 @@ final class ListenBrainzService {
     }
 
     func fetchRecentListens(username: String, count: Int = 25) async throws -> [ListenBrainzListen] {
+        try await fetchListens(username: username, count: count, period: [])
+    }
+
+    /// The listens that started within `period`, newest first.
+    func fetchListens(username: String, during period: ClosedRange<Date>, count: Int) async throws -> [ListenBrainzListen] {
+        // ListenBrainz leaves out both limits themselves.
+        try await fetchListens(username: username, count: count, period: [
+            URLQueryItem(name: "min_ts", value: "\(Int(period.lowerBound.timeIntervalSince1970.rounded(.down)) - 1)"),
+            URLQueryItem(name: "max_ts", value: "\(Int(period.upperBound.timeIntervalSince1970.rounded(.up)) + 1)")
+        ])
+    }
+
+    private func fetchListens(username: String, count: Int, period: [URLQueryItem]) async throws -> [ListenBrainzListen] {
         var components = URLComponents(
             url: settings.baseURL
                 .appendingPathComponent("1/user")
@@ -587,22 +687,25 @@ final class ListenBrainzService {
                 .appendingPathComponent("listens"),
             resolvingAgainstBaseURL: false
         )
-        components?.queryItems = [URLQueryItem(name: "count", value: "\(count)")]
+        components?.queryItems = [URLQueryItem(name: "count", value: "\(count)")] + period
         guard let url = components?.url else { throw ListenBrainzError.invalidResponse }
         let response: ListenBrainzListensResponse = try await getJSON(url: url, allowNoContent: true)
         return (response.payload?.listens ?? []).map { listen in
             let metadata = listen.trackMetadata
             let additional = metadata.additionalInfo
+            // What the client sent comes first; ListenBrainz's own match fills
+            // in the identifiers that most clients leave out.
+            let mapping = metadata.mbidMapping
             return ListenBrainzListen(
                 id: "\(listen.listenedAt ?? 0)|\(metadata.artistName)|\(metadata.trackName)",
                 trackName: metadata.trackName,
                 artistName: metadata.artistName,
                 releaseName: metadata.releaseName,
                 listenedAt: listen.listenedAt.map { Date(timeIntervalSince1970: TimeInterval($0)) },
-                recordingMBID: additional?.recordingMBID?.nilIfBlank,
-                recordingMSID: additional?.recordingMSID?.nilIfBlank,
-                artistMBID: additional?.artistMBIDs?.first?.nilIfBlank,
-                releaseMBID: additional?.releaseMBID?.nilIfBlank,
+                recordingMBID: additional?.recordingMBID?.nilIfBlank ?? mapping?.recordingMBID?.nilIfBlank,
+                recordingMSID: listen.recordingMSID?.nilIfBlank ?? additional?.recordingMSID?.nilIfBlank,
+                artistMBID: additional?.artistMBIDs?.first?.nilIfBlank ?? mapping?.artistMBIDs?.first?.nilIfBlank,
+                releaseMBID: additional?.releaseMBID?.nilIfBlank ?? mapping?.releaseMBID?.nilIfBlank,
                 imageURL: nil
             )
         }
@@ -746,7 +849,7 @@ final class ListenBrainzService {
         if let token {
             request.setValue("Token \(token)", forHTTPHeaderField: "Authorization")
         }
-        let (data, response) = try await urlSession.data(for: request)
+        let (data, response) = try await data(for: request)
         try validateHTTP(response: response, data: data)
         guard let object = try JSONSerialization.jsonObject(with: data) as? [String: Any] else {
             throw ListenBrainzError.invalidResponse
@@ -829,11 +932,15 @@ final class ListenBrainzService {
 
         let sourceTopArtists = try await sourceArtists
         let targetTopArtists = try await targetArtists
+        // Names without an MBID can repeat once normalized. The first entry is
+        // the most listened one.
         let sourceMap = Dictionary(
-            uniqueKeysWithValues: sourceTopArtists.map { (sharedArtistKey(name: $0.name, mbid: $0.mbid), $0) }
+            sourceTopArtists.map { (sharedArtistKey(name: $0.name, mbid: $0.mbid), $0) },
+            uniquingKeysWith: { first, _ in first }
         )
         let targetMap = Dictionary(
-            uniqueKeysWithValues: targetTopArtists.map { (sharedArtistKey(name: $0.name, mbid: $0.mbid), $0) }
+            targetTopArtists.map { (sharedArtistKey(name: $0.name, mbid: $0.mbid), $0) },
+            uniquingKeysWith: { first, _ in first }
         )
 
         let sharedArtists = Set(sourceMap.keys)
@@ -1140,7 +1247,7 @@ final class ListenBrainzService {
         try await fetchPlaylistSummaries(pathComponents: ["1", "user", username, "playlists", "recommendations"], count: count)
     }
 
-    func createPlaylist(title: String, recordingMBIDs: [String]) async throws {
+    func createPlaylist(title: String, recordingMBIDs: [String], isPublic: Bool = false) async throws {
         let tracks = recordingMBIDs
             .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
             .filter { !$0.isEmpty }
@@ -1153,17 +1260,28 @@ final class ListenBrainzService {
             body: ListenBrainzPlaylistCreateRequest(
                 playlist: .init(
                     title: title,
-                    track: tracks
+                    track: tracks,
+                    isPublic: isPublic
                 )
             )
         )
+    }
+
+    /// The version of the app that is running. This file is also compiled into
+    /// the iOS framework, whose own version is unrelated to the app's, so the
+    /// value comes from the main bundle.
+    static func submissionClientVersion(
+        infoDictionary: [String: Any]? = Bundle.main.infoDictionary
+    ) -> String {
+        (infoDictionary?["CFBundleShortVersionString"] as? String)?.nilIfBlank ?? "unknown"
     }
 
     private func submit(
         listenType: String,
         track: Track,
         includeTimestamp: Bool,
-        queryItems: [URLQueryItem] = []
+        queryItems: [URLQueryItem] = [],
+        reportsFailure: Bool = false
     ) async throws -> ListenBrainzSubmitResponse {
         let payload = ListenBrainzSubmitRequest(
             listenType: listenType,
@@ -1177,14 +1295,19 @@ final class ListenBrainzService {
                         additionalInfo: ListenBrainzAdditionalInfo(
                             mediaPlayer: track.sourceApp,
                             submissionClient: "ListenScrobbler",
-                            submissionClientVersion: "1.1.0",
+                            submissionClientVersion: Self.submissionClientVersion(),
                             sourceMetadata: track.sourceMetadata
                         )
                     )
                 )
             ]
         )
-        let data = try await postAuthorized(pathComponents: ["1", "submit-listens"], queryItems: queryItems, body: payload)
+        let data = try await postAuthorized(
+            pathComponents: ["1", "submit-listens"],
+            queryItems: queryItems,
+            body: payload,
+            reportsFailure: reportsFailure
+        )
         guard !data.isEmpty else { return ListenBrainzSubmitResponse(status: nil, recordingMSID: nil) }
         return try JSONDecoder().decode(ListenBrainzSubmitResponse.self, from: data)
     }
@@ -1205,7 +1328,8 @@ final class ListenBrainzService {
     private func postAuthorized<T: Encodable>(
         pathComponents: [String],
         queryItems: [URLQueryItem] = [],
-        body: T
+        body: T,
+        reportsFailure: Bool = false
     ) async throws -> Data {
         guard let token else { throw ListenBrainzError.missingToken }
         var components = URLComponents(url: pathURL(pathComponents), resolvingAgainstBaseURL: false)
@@ -1216,7 +1340,7 @@ final class ListenBrainzService {
         request.setValue("Token \(token)", forHTTPHeaderField: "Authorization")
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         request.httpBody = try JSONEncoder().encode(body)
-        return try await send(request, allowNoContent: false)
+        return try await send(request, allowNoContent: false, reportsFailure: reportsFailure)
     }
 
     private func postPublicJSON<Body: Encodable, Response: Decodable>(
@@ -1480,21 +1604,44 @@ final class ListenBrainzService {
         return try JSONDecoder().decode(T.self, from: data)
     }
 
-    private func send(_ request: URLRequest, allowNoContent: Bool, maxRetries: Int = 2) async throws -> Data {
+    /// A cancelled request is not a failure: it must reach callers as
+    /// `CancellationError`, never as an error to show.
+    private func data(for request: URLRequest) async throws -> (Data, URLResponse) {
+        do {
+            return try await urlSession.data(for: request)
+        } catch let error as URLError where error.code == .cancelled {
+            throw CancellationError()
+        }
+    }
+
+    /// Longest wait worth holding a request open for. ListenBrainz resets its
+    /// limit every few seconds; anything longer is left to the caller.
+    private static let maxInlineRetryDelay: TimeInterval = 15
+
+    private func send(
+        _ request: URLRequest,
+        allowNoContent: Bool,
+        maxRetries: Int = 2,
+        reportsFailure: Bool = false
+    ) async throws -> Data {
         var attempt = 0
 
         while true {
             do {
-                let (data, response) = try await urlSession.data(for: request)
+                let (data, response) = try await data(for: request)
                 if allowNoContent, let http = response as? HTTPURLResponse, http.statusCode == 204 {
                     return Data()
                 }
-                try validateHTTP(response: response, data: data)
+                if let failure = requestFailure(response: response, data: data) {
+                    throw failure
+                }
                 return data
             } catch {
-                let mapped = mapTransportError(error)
+                let failure = error as? ListenBrainzRequestFailure
+                let mapped = failure?.error ?? mapTransportError(error)
                 let delay = retryDelay(for: mapped, attempt: attempt)
-                guard let delay, attempt < maxRetries else {
+                guard let delay, delay <= Self.maxInlineRetryDelay, attempt < maxRetries else {
+                    if reportsFailure, let failure { throw failure }
                     throw mapped
                 }
                 attempt += 1
@@ -1525,27 +1672,55 @@ final class ListenBrainzService {
         if let urlError = error as? URLError {
             return ListenBrainzError.transport(message: urlError.localizedDescription)
         }
+        // An HTTP proxy that is down or refuses the credentials surfaces as a
+        // bare CFNetwork error whose description is only a number.
+        if (error as NSError).domain == kCFErrorDomainCFNetwork as String {
+            return ListenBrainzError.transport(
+                message: AppLocalization.string("Could not connect through the configured proxy.")
+            )
+        }
         return error
     }
 
     private func validateHTTP(response: URLResponse, data: Data) throws {
+        if let failure = requestFailure(response: response, data: data) {
+            throw failure.error
+        }
+    }
+
+    private func requestFailure(response: URLResponse, data: Data) -> ListenBrainzRequestFailure? {
         guard let http = response as? HTTPURLResponse else {
-            throw ListenBrainzError.invalidResponse
+            return ListenBrainzRequestFailure(error: .invalidResponse)
         }
-        guard (200..<300).contains(http.statusCode) else {
-            if http.statusCode == 429 {
-                let retryAfter = http.value(forHTTPHeaderField: "Retry-After").flatMap(TimeInterval.init)
-                throw ListenBrainzError.rateLimited(retryAfter: retryAfter)
-            }
-            if let decoded = try? JSONDecoder().decode(APIErrorResponse.self, from: data),
-               let message = decoded.error ?? decoded.message {
-                throw ListenBrainzError.api(message: message)
-            }
-            if http.statusCode == 401 {
-                throw ListenBrainzError.invalidToken
-            }
-            throw ListenBrainzError.api(message: "ListenBrainz returned HTTP \(http.statusCode).")
+        let status = http.statusCode
+        guard !(200..<300).contains(status) else { return nil }
+
+        let retryAfter = seconds(http.value(forHTTPHeaderField: "Retry-After"))
+        if status == 429 {
+            let wait = retryAfter ?? seconds(http.value(forHTTPHeaderField: "X-RateLimit-Reset-In"))
+            return ListenBrainzRequestFailure(error: .rateLimited(retryAfter: wait), statusCode: status, retryAfter: wait)
         }
+        // Before the body: ListenBrainz explains a bad token in JSON, and
+        // callers need the typed error to stop using that token.
+        if status == 401 {
+            return ListenBrainzRequestFailure(error: .invalidToken, statusCode: status, retryAfter: retryAfter)
+        }
+        let decoded = try? JSONDecoder().decode(APIErrorResponse.self, from: data)
+        let serverMessage = decoded?.error ?? decoded?.message
+        return ListenBrainzRequestFailure(
+            error: .api(message: serverMessage ?? "ListenBrainz returned HTTP \(status)."),
+            statusCode: status,
+            retryAfter: retryAfter,
+            isPermanentRejection: status == 400 && decoded?.error != nil
+        )
+    }
+
+    /// Ignores values such as "nan" or "-1", which cannot be waited for, and
+    /// limits the rest to one hour.
+    private func seconds(_ header: String?) -> TimeInterval? {
+        header
+            .flatMap { TimeInterval($0.trimmingCharacters(in: .whitespaces)) }
+            .flatMap { $0.isFinite && $0 >= 0 ? min($0, 3600) : nil }
     }
 }
 
@@ -1611,10 +1786,12 @@ private struct ListenBrainzListensResponse: Decodable {
 
     struct Listen: Decodable {
         let listenedAt: Int?
+        let recordingMSID: String?
         let trackMetadata: ListenBrainzTrackMetadataResponse
 
         enum CodingKeys: String, CodingKey {
             case listenedAt = "listened_at"
+            case recordingMSID = "recording_msid"
             case trackMetadata = "track_metadata"
         }
     }
@@ -1951,12 +2128,27 @@ private struct ListenBrainzTrackMetadataResponse: Decodable {
     let trackName: String
     let releaseName: String?
     let additionalInfo: ListenBrainzAdditionalInfoResponse?
+    let mbidMapping: ListenBrainzMBIDMappingResponse?
 
     enum CodingKeys: String, CodingKey {
         case artistName = "artist_name"
         case trackName = "track_name"
         case releaseName = "release_name"
         case additionalInfo = "additional_info"
+        case mbidMapping = "mbid_mapping"
+    }
+}
+
+/// ListenBrainz's own match for a listen. Absent when it found none.
+private struct ListenBrainzMBIDMappingResponse: Decodable {
+    let recordingMBID: String?
+    let releaseMBID: String?
+    let artistMBIDs: [String]?
+
+    enum CodingKeys: String, CodingKey {
+        case recordingMBID = "recording_mbid"
+        case releaseMBID = "release_mbid"
+        case artistMBIDs = "artist_mbids"
     }
 }
 
@@ -2120,6 +2312,22 @@ private struct ListenBrainzPlaylistCreateRequest: Encodable {
     struct Playlist: Encodable {
         let title: String
         let track: [ListenBrainzPlaylistTrack]
+        let `extension`: [String: MusicBrainzExtension]
+
+        init(title: String, track: [ListenBrainzPlaylistTrack], isPublic: Bool) {
+            self.title = title
+            self.track = track
+            self.extension = ["https://musicbrainz.org/doc/jspf#playlist": MusicBrainzExtension(isPublic: isPublic)]
+        }
+    }
+
+    /// ListenBrainz rejects a playlist that does not say whether it is public.
+    struct MusicBrainzExtension: Encodable {
+        let isPublic: Bool
+
+        enum CodingKeys: String, CodingKey {
+            case isPublic = "public"
+        }
     }
 }
 

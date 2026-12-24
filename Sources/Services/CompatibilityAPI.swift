@@ -1276,7 +1276,7 @@ final class CompatibilityAPIClient: CompatibilityAPI {
         var request = URLRequest(url: url)
         request.httpMethod = "GET"
         request.setValue("text/html,application/xhtml+xml", forHTTPHeaderField: "Accept")
-        request.setValue("ListenScrobbler/1.0", forHTTPHeaderField: "User-Agent")
+        request.setValue(AppUserAgent.installed, forHTTPHeaderField: "User-Agent")
 
         let data: Data
         do {
@@ -1453,7 +1453,7 @@ final class CompatibilityAPIClient: CompatibilityAPI {
         var request = URLRequest(url: url)
         request.httpMethod = "GET"
         request.setValue("text/html,application/xhtml+xml", forHTTPHeaderField: "Accept")
-        request.setValue("ListenScrobbler/1.0", forHTTPHeaderField: "User-Agent")
+        request.setValue(AppUserAgent.installed, forHTTPHeaderField: "User-Agent")
 
         do {
             let (data, _) = try await activeURLSession.data(for: request)
@@ -1836,7 +1836,7 @@ final class CompatibilityAPIClient: CompatibilityAPI {
         var request = URLRequest(url: url)
         request.httpMethod = "GET"
         request.setValue("text/html,application/xhtml+xml", forHTTPHeaderField: "Accept")
-        request.setValue("ListenScrobbler/1.0", forHTTPHeaderField: "User-Agent")
+        request.setValue(AppUserAgent.installed, forHTTPHeaderField: "User-Agent")
 
         guard let (data, _) = try? await activeURLSession.data(for: request),
               let html = String(data: data, encoding: .utf8),
@@ -1928,7 +1928,7 @@ extension URLSession {
         case .http, .socks5:
             guard proxySettings.hasRequiredEndpoint,
                   let port = proxySettings.normalizedPort else {
-                return .shared
+                return IncompleteProxyURLProtocol.makeSession()
             }
             let configuration = URLSessionConfiguration.ephemeral
             var proxy: [AnyHashable: Any] = [
@@ -1951,15 +1951,19 @@ extension URLSession {
             default:
                 break
             }
+            var credentialDelegate: ProxyCredentialDelegate?
             if let username = proxySettings.normalizedUsername {
-                proxy[kCFProxyUsernameKey as String] = username
-            }
-            if let password = proxySettings.normalizedPassword {
-                proxy[kCFProxyPasswordKey as String] = password
+                let password = proxySettings.normalizedPassword ?? ""
+                if proxySettings.mode == .socks5 {
+                    proxy[kCFStreamPropertySOCKSUser as String] = username
+                    proxy[kCFStreamPropertySOCKSPassword as String] = password
+                } else {
+                    credentialDelegate = ProxyCredentialDelegate(username: username, password: password)
+                }
             }
             configuration.connectionProxyDictionary = proxy
             configuration.requestCachePolicy = .reloadIgnoringLocalCacheData
-            return URLSession(configuration: configuration)
+            return URLSession(configuration: configuration, delegate: credentialDelegate, delegateQueue: nil)
         }
     }
 }
@@ -1971,21 +1975,26 @@ extension URLSession {
 /// (and never invalidated) a fresh ephemeral session each time. This cache
 /// rebuilds the session only when the stored proxy settings change, and lets
 /// the previous session finish its in-flight tasks before invalidating it.
+/// Invalidation waits a while, because starting a task in an invalidated
+/// session raises an exception and a caller may just have received that session.
 final class ProxyAwareURLSessionCache: @unchecked Sendable {
     static let shared = ProxyAwareURLSessionCache()
 
     private let lock = NSLock()
     private let loadSettings: () -> ProxySettings
     private let makeSession: (ProxySettings) -> URLSession
+    private let invalidationDelay: TimeInterval
     private var cachedSettings: ProxySettings?
     private var cachedSession: URLSession?
 
     init(
-        loadSettings: @escaping () -> ProxySettings = { ProxySettingsStore().load() },
-        makeSession: @escaping (ProxySettings) -> URLSession = { URLSession.compatibilitySession(proxySettings: $0) }
+        loadSettings: @escaping () -> ProxySettings = { ProxySettingsStore.app.load() },
+        makeSession: @escaping (ProxySettings) -> URLSession = { URLSession.compatibilitySession(proxySettings: $0) },
+        invalidationDelay: TimeInterval = 60
     ) {
         self.loadSettings = loadSettings
         self.makeSession = makeSession
+        self.invalidationDelay = invalidationDelay
     }
 
     func currentSession() -> URLSession {
@@ -1999,10 +2008,12 @@ final class ProxyAwareURLSessionCache: @unchecked Sendable {
         let session = makeSession(settings)
         cachedSettings = settings
         cachedSession = session
-        // `.shared` is returned for system and incomplete manual settings and
-        // must never be invalidated.
+        // `.shared` is returned for the system settings and must never be
+        // invalidated.
         if let previous, previous !== URLSession.shared, previous !== session {
-            previous.finishTasksAndInvalidate()
+            DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + invalidationDelay) {
+                previous.finishTasksAndInvalidate()
+            }
         }
         return session
     }

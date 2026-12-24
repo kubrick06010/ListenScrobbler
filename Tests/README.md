@@ -29,3 +29,8 @@ Avoid:
 - Names that only repeat the method under test.
 - Large anonymous JSON payloads without a nearby comment explaining the case.
 - Assertions that prove an internal call happened without also checking the user-visible result.
+- Settings suites created with `UserDefaults(suiteName:)`. Removing the domain
+  afterwards leaves an empty file in `~/Library/Preferences` on every run; use
+  `InMemoryUserDefaults.make()`.
+- The real account, queue, or network. Inject stores, temporary folders, and
+  mock sessions.

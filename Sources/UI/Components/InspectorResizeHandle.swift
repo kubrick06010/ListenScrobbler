@@ -32,7 +32,9 @@ struct InspectorResizeHandle: View {
             }
         }
         .gesture(
-            DragGesture(minimumDistance: 2)
+            // The handle moves with the width it changes, so a translation in
+            // its own coordinates only sees half of the drag.
+            DragGesture(minimumDistance: 2, coordinateSpace: .global)
                 .onChanged { value in
                     let base = dragBaseWidth ?? width
                     dragBaseWidth = base
@@ -44,7 +46,13 @@ struct InspectorResizeHandle: View {
                     width = min(max(width, Double(minimum)), Double(maximum))
                 }
         )
+        .accessibilityElement()
         .accessibilityLabel("Resize inspector")
+        .accessibilityValue(AppLocalization.integer(Int(width)))
+        .accessibilityAdjustableAction { direction in
+            let step: Double = direction == .increment ? 40 : -40
+            width = min(max(width + step, Double(minimum)), Double(maximum))
+        }
     }
 
     private var handleColor: Color {

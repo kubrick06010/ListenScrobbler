@@ -1,5 +1,6 @@
 import ListenScrobblerCore
 import SwiftUI
+import WidgetKit
 
 struct MobileAccountView: View {
     @EnvironmentObject private var listeningStore: MobileListeningStore
@@ -8,6 +9,7 @@ struct MobileAccountView: View {
     let showOnboarding: () -> Void
     @State private var token = ""
     @State private var isPendingQueuePresented = false
+    @State private var isResetConfirmationPresented = false
     @State private var diagnosticsSnapshot: MobileDiagnosticsSnapshot?
     @State private var listenExportSnapshot: MobileScrobbleExportSnapshot?
     @State private var isLanguageChangeNoticePresented = false
@@ -52,6 +54,12 @@ struct MobileAccountView: View {
                 Text(listeningStore.connectionState.statusText)
                     .foregroundStyle(.secondary)
 
+                if let issue = listeningStore.connectionIssue {
+                    Label(issue, systemImage: "exclamationmark.triangle")
+                        .font(.footnote)
+                        .foregroundStyle(.red)
+                }
+
                 SecureField("User token", text: $token)
                     .textContentType(.password)
                     .textInputAutocapitalization(.never)
@@ -59,17 +67,24 @@ struct MobileAccountView: View {
 
                 Button {
                     Task {
-                        await listeningStore.connect(token: token)
-                        token = ""
+                        if await listeningStore.connect(token: token) {
+                            token = ""
+                        }
+                        WidgetCenter.shared.reloadAllTimelines()
+                        await musicLibraryScanner.retryPending(using: listeningStore)
                     }
                 } label: {
                     Label("Connect", systemImage: "person.badge.key")
                 }
-                .disabled(token.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                .disabled(
+                    token.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                        || listeningStore.connectionState == .loading
+                )
 
                 if listeningStore.hasStoredToken {
                     Button(role: .destructive) {
                         listeningStore.disconnect()
+                        WidgetCenter.shared.reloadAllTimelines()
                     } label: {
                         Label("Disconnect", systemImage: "xmark.circle")
                     }
@@ -96,6 +111,17 @@ struct MobileAccountView: View {
                     LabeledContent("Detected", value: "\(summary.detected)")
                     LabeledContent("Submitted", value: "\(summary.submitted + summary.retrySubmitted)")
                     LabeledContent("Failed", value: "\(summary.failed)")
+
+                    if summary.alreadySubmitted > 0 {
+                        LabeledContent("Already on ListenBrainz", value: "\(summary.alreadySubmitted)")
+                    }
+
+                    if summary.undatedPlays > 0 {
+                        LabeledContent("Plays Without a Date", value: "\(summary.undatedPlays)")
+                        Text("iOS only keeps the date of a song's last play. Earlier repeats since the previous scan are not submitted, because their times would be invented.")
+                            .font(.footnote)
+                            .foregroundStyle(.secondary)
+                    }
                 }
 
                 if let lastScanAt = musicLibraryScanner.lastScanAt {
@@ -136,14 +162,27 @@ struct MobileAccountView: View {
                 .disabled(musicLibraryScanner.isScanning || !listeningStore.hasStoredToken)
 
                 Button(role: .destructive) {
-                    musicLibraryScanner.resetBaseline()
+                    isResetConfirmationPresented = true
                 } label: {
                     Label("Reset Scan Baseline", systemImage: "arrow.counterclockwise")
+                }
+                .disabled(musicLibraryScanner.isScanning)
+                .confirmationDialog(
+                    "Reset the scan baseline?",
+                    isPresented: $isResetConfirmationPresented,
+                    titleVisibility: .visible
+                ) {
+                    Button("Reset Scan Baseline", role: .destructive) {
+                        musicLibraryScanner.resetBaseline()
+                    }
+                    Button("Cancel", role: .cancel) {}
+                } message: {
+                    Text("Plays since the last scan will not be submitted. Listens waiting to be sent are kept.")
                 }
             }
 
             Section("Mobile Scope") {
-                Text("Music library scanning compares local play counts with a saved baseline. The first scan does not submit old history; later scans submit detected new plays to ListenBrainz. Failed submissions stay pending for the next scan.")
+                Text("Music library scanning compares local play counts with a saved baseline. The first scan does not submit old history; later scans submit detected new plays to ListenBrainz. Listens that could not be sent stay pending and are sent automatically later.")
                     .font(.footnote)
                     .foregroundStyle(.secondary)
             }
@@ -196,8 +235,12 @@ struct MobileAccountView: View {
             Text("The selected language will be applied throughout ListenScrobbler the next time you open the app.")
         }
         .sheet(isPresented: $isPendingQueuePresented) {
-            MobilePendingQueueView()
-                .environmentObject(musicLibraryScanner)
+            MobilePendingQueueView(accountName: listeningStore.configuredUsername) {
+                listeningStore.updateWidgetSnapshot()
+                WidgetCenter.shared.reloadAllTimelines()
+            }
+            .environmentObject(musicLibraryScanner)
+            .environmentObject(listeningStore)
         }
         .sheet(item: $diagnosticsSnapshot) { snapshot in
             MobileDiagnosticsView(snapshot: snapshot)
@@ -433,12 +476,35 @@ private struct MobileScrobbleExportView: View {
 private struct MobilePendingQueueView: View {
     @Environment(\.dismiss) private var dismiss
     @EnvironmentObject private var musicLibraryScanner: MusicLibraryScrobbleScanner
+    @EnvironmentObject private var listeningStore: MobileListeningStore
+    let accountName: String
+    let didClear: () -> Void
+    @State private var isClearConfirmationPresented = false
+
+    private var canClear: Bool {
+        musicLibraryScanner.pendingScrobbles.contains { $0.belongs(to: accountName) } || hasUnownedListens
+    }
+
+    private var hasUnownedListens: Bool {
+        musicLibraryScanner.pendingScrobbles.contains { $0.accountName == nil }
+    }
 
     var body: some View {
         NavigationStack {
             List {
+                if hasUnownedListens, case .connected = listeningStore.connectionState {
+                    Section {
+                        Button("Send to ListenBrainz") {
+                            Task { await musicLibraryScanner.claimUnownedListens(for: accountName, using: listeningStore) }
+                        }
+                        .disabled(musicLibraryScanner.isScanning)
+                    } footer: {
+                        Text("Some listens were saved without their account. They will be sent as \(accountName).")
+                    }
+                }
+
                 ForEach(musicLibraryScanner.pendingScrobbles) { item in
-                    MobilePendingScrobbleRow(item: item)
+                    MobilePendingScrobbleRow(item: item, isForConnectedAccount: item.belongs(to: accountName))
                 }
             }
             .navigationTitle("Pending Queue")
@@ -449,14 +515,28 @@ private struct MobilePendingQueueView: View {
                     }
                 }
 
-                if !musicLibraryScanner.pendingScrobbles.isEmpty {
+                if canClear {
                     ToolbarItem(placement: .destructiveAction) {
                         Button("Clear", role: .destructive) {
-                            musicLibraryScanner.clearPendingRetries()
-                            dismiss()
+                            isClearConfirmationPresented = true
                         }
+                        .disabled(musicLibraryScanner.isScanning)
                     }
                 }
+            }
+            .confirmationDialog(
+                "Delete the listens waiting to be sent?",
+                isPresented: $isClearConfirmationPresented,
+                titleVisibility: .visible
+            ) {
+                Button("Clear", role: .destructive) {
+                    musicLibraryScanner.clearPendingRetries(accountName: accountName)
+                    didClear()
+                    dismiss()
+                }
+                Button("Cancel", role: .cancel) {}
+            } message: {
+                Text("They were never submitted and cannot be recovered. Listens of other accounts are kept.")
             }
             .onAppear {
                 musicLibraryScanner.refreshPendingScrobbles()
@@ -805,6 +885,7 @@ private struct MobileSetupStepRow: View {
 
 private struct MobilePendingScrobbleRow: View {
     let item: MobilePendingScrobble
+    let isForConnectedAccount: Bool
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
@@ -820,6 +901,18 @@ private struct MobilePendingScrobbleRow: View {
                 Label(album, systemImage: "opticaldisc")
                     .font(.caption)
                     .foregroundStyle(.secondary)
+            }
+
+            if !isForConnectedAccount {
+                if let accountName = item.accountName {
+                    Text("Waiting for the account \(accountName)")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                } else {
+                    Text("Kept because its account is unknown")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
             }
 
             Grid(alignment: .leading, horizontalSpacing: 16, verticalSpacing: 6) {

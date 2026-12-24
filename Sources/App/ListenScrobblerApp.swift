@@ -12,7 +12,7 @@ enum AppEvents {
 @main
 struct ListenScrobblerApp: App {
     @StateObject private var localizationController = LocalizationController()
-    @StateObject private var scrobbleService = ScrobbleService()
+    @StateObject private var scrobbleService = AppLaunchIsolation.makeScrobbleService()
     @StateObject private var launchAtLoginController = LaunchAtLoginController()
     @StateObject private var proxySettingsController = ProxySettingsController()
     @Environment(\.openWindow) private var openWindow
@@ -161,7 +161,7 @@ struct ListenScrobblerApp: App {
     }
 
     private func openWindowForUITestIfNeeded() {
-        guard ProcessInfo.processInfo.arguments.contains("--ui-test"),
+        guard ProcessInfo.processInfo.arguments.contains(AppLaunchIsolation.uiTestArgument),
               !didOpenUITestWindow else { return }
         didOpenUITestWindow = true
         DispatchQueue.main.async {
@@ -397,15 +397,12 @@ private struct MenuBarPanel: View {
         Group {
             if let artwork = resolvedArtworkResolution,
                let imageURL = URL(string: artwork.url) {
-                AsyncImage(url: imageURL) { phase in
-                    switch phase {
-                    case .success(let image):
-                        image
-                            .resizable()
-                            .scaledToFill()
-                    default:
-                        placeholderArtwork
-                    }
+                CachedAsyncImage(url: imageURL) { image in
+                    image
+                        .resizable()
+                        .scaledToFill()
+                } placeholder: {
+                    placeholderArtwork
                 }
             } else {
                 placeholderArtwork
@@ -528,12 +525,21 @@ private extension NSImage {
 
 struct DiagnosticsView: View {
     @EnvironmentObject private var scrobbleService: ScrobbleService
+    @Environment(\.dismiss) private var dismiss
+    @State private var isConfirmingClearQueue = false
 
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 14) {
-                Text("Diagnostics")
-                    .font(.custom("Avenir Next Demi Bold", size: 28))
+                HStack {
+                    Text("Diagnostics")
+                        .font(.custom("Avenir Next Demi Bold", size: 28))
+                    Spacer()
+                    Button("Close") {
+                        dismiss()
+                    }
+                    .keyboardShortcut(.cancelAction)
+                }
 
                 GroupBox("Session") {
                     VStack(alignment: .leading, spacing: 8) {
@@ -601,10 +607,22 @@ struct DiagnosticsView: View {
                             .buttonStyle(.borderedProminent)
 
                             Button("Clear queue") {
-                                scrobbleService.clearQueue()
+                                isConfirmingClearQueue = true
                             }
                             .buttonStyle(.bordered)
                             .disabled(scrobbleService.queuedScrobbles.isEmpty)
+                            .confirmationDialog(
+                                "Delete the pending listens?",
+                                isPresented: $isConfirmingClearQueue,
+                                titleVisibility: .visible
+                            ) {
+                                Button("Clear queue", role: .destructive) {
+                                    scrobbleService.clearQueue()
+                                }
+                                Button("Cancel", role: .cancel) {}
+                            } message: {
+                                Text("Listens that will be deleted without being submitted: \(scrobbleService.queuedScrobbles.count)")
+                            }
                         }
                         .padding(.top, 4)
                     }

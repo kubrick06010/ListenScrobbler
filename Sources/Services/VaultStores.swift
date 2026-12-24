@@ -1,8 +1,10 @@
+import CryptoKit
 import Foundation
 
 enum VaultStoreError: LocalizedError, Equatable {
     case unsupportedSchema
     case encodingFailed
+    case importTooLarge
 
     var errorDescription: String? {
         switch self {
@@ -10,6 +12,28 @@ enum VaultStoreError: LocalizedError, Equatable {
             return AppLocalization.string("This vault file is not supported by this version of ListenScrobbler.")
         case .encodingFailed:
             return AppLocalization.string("The vault file could not be encoded.")
+        case .importTooLarge:
+            return AppLocalization.string("This file is too large to import into the vault.")
+        }
+    }
+}
+
+enum VaultLoadProblem {
+    /// Some or all entries (`skippedEntries` is nil) could not be decoded. The
+    /// original bytes are in `copyPath`, so the archive may be written again.
+    case unreadable(skippedEntries: Int?, copyPath: String)
+    /// The archive exists and its contents are not safe anywhere else, so it
+    /// must not be written over.
+    case inaccessible(reason: String)
+
+    var message: String {
+        switch self {
+        case let .unreadable(nil, copyPath):
+            return AppLocalization.string("The archive could not be read. The original file was kept at \(copyPath).")
+        case let .unreadable(skippedEntries?, copyPath):
+            return AppLocalization.string("\(skippedEntries) entries could not be read and were left out. The original file was kept at \(copyPath).")
+        case let .inaccessible(reason):
+            return AppLocalization.string("The archive could not be opened. Nothing will be saved until it can be: \(reason)")
         }
     }
 }
@@ -42,12 +66,38 @@ final class VaultFileStore {
             .appendingPathComponent(safeUsername, isDirectory: true)
     }
 
-    func load<T: Decodable>(_ type: T.Type, from url: URL, fallback: T) -> T {
-        guard let data = try? Data(contentsOf: url),
-              let decoded = try? decoder.decode(type, from: data) else {
-            return fallback
+    func loadEntries<T: Decodable>(_ type: T.Type, from url: URL) -> (entries: [T], problem: VaultLoadProblem?) {
+        let data: Data
+        do {
+            data = try Data(contentsOf: url)
+        } catch CocoaError.fileReadNoSuchFile {
+            return ([], nil)
+        } catch {
+            return ([], .inaccessible(reason: error.localizedDescription))
         }
-        return decoded
+        if let entries = try? decoder.decode([T].self, from: data) {
+            return (entries, nil)
+        }
+
+        let elements = try? decoder.decode([LossyDecodable<T>].self, from: data)
+        let entries = elements?.compactMap(\.value) ?? []
+        do {
+            let copyPath = try preserve(data, of: url)
+            return (entries, .unreadable(skippedEntries: elements.map { $0.count - entries.count }, copyPath: copyPath))
+        } catch {
+            return (entries, .inaccessible(reason: error.localizedDescription))
+        }
+    }
+
+    /// The copy is named after its contents, so that opening the same damaged
+    /// archive again does not add another one.
+    private func preserve(_ data: Data, of url: URL) throws -> String {
+        let digest = SHA256.hash(data: data).prefix(6).map { String(format: "%02x", $0) }.joined()
+        let copy = url.deletingPathExtension().appendingPathExtension("unreadable-\(digest).json")
+        if (try? Data(contentsOf: copy)) != data {
+            try data.write(to: copy, options: .atomic)
+        }
+        return (copy.path as NSString).abbreviatingWithTildeInPath
     }
 
     func save<T: Encodable>(_ value: T, to url: URL) throws {
@@ -57,6 +107,9 @@ final class VaultFileStore {
     }
 
     func readBundle<T: Decodable>(_ type: T.Type, from url: URL) throws -> T {
+        if let size = try url.resourceValues(forKeys: [.fileSizeKey]).fileSize, size > VaultImportLimits.maximumFileSize {
+            throw VaultStoreError.importTooLarge
+        }
         let data = try Data(contentsOf: url)
         return try decoder.decode(type, from: data)
     }
@@ -71,6 +124,64 @@ final class VaultFileStore {
     }
 }
 
+/// One account's archive file. Keeps its contents from being overwritten while
+/// they could not be read, and remembers what the user has to be told about it.
+private struct VaultArchive<Entry: Codable & Identifiable> {
+    private let files: VaultFileStore
+    private let url: URL
+    private var problem: VaultLoadProblem?
+
+    init(files: VaultFileStore, username: String, fileName: String) {
+        self.files = files
+        url = files.accountDirectory(username: username).appendingPathComponent(fileName)
+    }
+
+    mutating func load() -> [Entry] {
+        let result = files.loadEntries(Entry.self, from: url)
+        problem = result.problem
+        return result.entries
+    }
+
+    /// Returns the entries now in the file. They include the ones it already
+    /// had if it could not be opened before.
+    mutating func save(_ entries: [Entry]) throws -> [Entry] {
+        var entries = entries
+        if case .inaccessible = problem {
+            let known = Set(entries.map(\.id))
+            entries += load().filter { !known.contains($0.id) }
+            if case let .inaccessible(reason) = problem {
+                throw VaultArchiveInaccessible(reason: reason)
+            }
+        }
+        try files.save(entries, to: url)
+        return entries
+    }
+
+    /// Repeats the problem next to every later message, so that the next action
+    /// does not hide it.
+    func status(_ message: String) -> String {
+        guard let problem else { return message }
+        return "\(message) \(problem.message)"
+    }
+
+    /// What to say after loading: "nothing here yet" would be wrong for an
+    /// archive that could not be read.
+    func loadedStatus(isEmpty: Bool, emptyMessage: String, loadedMessage: String) -> String {
+        guard isEmpty else { return status(loadedMessage) }
+        return problem?.message ?? emptyMessage
+    }
+}
+
+private struct VaultArchiveInaccessible: LocalizedError {
+    let reason: String
+    var errorDescription: String? { reason }
+}
+
+private func importStatus(added: Int, found: Int, allAdded: String) -> String {
+    guard added < found else { return allAdded }
+    return AppLocalization.string("Imported \(added) entries; \(found - added) were already in the vault.")
+}
+
 @MainActor
 final class SharedMusicVaultStore: ObservableObject {
     // Vaults are local-first by design. They preserve enough MusicBrainz/JSPF
@@ -79,12 +190,16 @@ final class SharedMusicVaultStore: ObservableObject {
     @Published private(set) var entries: [SharedMusicEntry] = []
     @Published private(set) var status = AppLocalization.string("Shared vault ready.")
 
+    private static let fileName = "shared-music.json"
+
     private let files: VaultFileStore
     private var username: String
+    private var archive: VaultArchive<SharedMusicEntry>
 
     init(username: String = "local", files: VaultFileStore = VaultFileStore()) {
         self.username = username.nilIfBlank ?? "local"
         self.files = files
+        archive = VaultArchive(files: files, username: self.username, fileName: Self.fileName)
         reload()
     }
 
@@ -97,24 +212,24 @@ final class SharedMusicVaultStore: ObservableObject {
 
     func add(_ entry: SharedMusicEntry) {
         entries.insert(entry, at: 0)
-        persist("Archived share.")
+        persist(AppLocalization.string("Archived share."))
     }
 
     func delete(_ entry: SharedMusicEntry) {
         entries.removeAll { $0.id == entry.id }
-        persist("Deleted share.")
+        persist(AppLocalization.string("Deleted share."))
     }
 
     func export(to url: URL) throws {
-        let bundle = SharedMusicVaultBundle(ownerUsername: username, records: entries)
+        let bundle = SharedMusicVaultBundle(ownerUsername: username, records: entries.map(\.preparedForExport))
         try files.writeBundle(bundle, to: url)
-        status = AppLocalization.string("Exported \(entries.count) shared entries.")
+        status = archive.status(AppLocalization.string("Exported \(entries.count) shared entries."))
     }
 
     func exportJSPF(to url: URL, title: String? = nil) throws {
         let bundle = makeJSPFBundle(title: title)
         try files.writeBundle(bundle, to: url)
-        status = AppLocalization.string("Exported \(bundle.playlist.track.count) JSPF tracks.")
+        status = archive.status(AppLocalization.string("Exported \(bundle.playlist.track.count) JSPF tracks."))
     }
 
     func importBundle(from url: URL) throws {
@@ -123,8 +238,11 @@ final class SharedMusicVaultStore: ObservableObject {
               bundle.schemaVersion == 1 else {
             throw VaultStoreError.unsupportedSchema
         }
+        guard bundle.records.count <= VaultImportLimits.maximumRecordCount else {
+            throw VaultStoreError.importTooLarge
+        }
         let imported = bundle.records.map { record in
-            var copy = record
+            var copy = record.preparedForImport
             copy.id = UUID()
             copy.ownerUsername = username
             copy.direction = .imported
@@ -135,19 +253,26 @@ final class SharedMusicVaultStore: ObservableObject {
             }
             return copy
         }
-        merge(imported)
-        persist("Imported \(imported.count) shared entries.")
+        let added = merge(imported)
+        persist(importStatus(
+            added: added,
+            found: imported.count,
+            allAdded: AppLocalization.string("Imported \(added) shared entries.")
+        ))
     }
 
     func importJSPF(from url: URL) throws {
         let bundle = try files.readBundle(OpenPlaylistBundle.self, from: url)
-        let imported = bundle.playlist.track.compactMap { track -> SharedMusicEntry? in
+        guard bundle.playlist.track.count <= VaultImportLimits.maximumRecordCount else {
+            throw VaultStoreError.importTooLarge
+        }
+        let imported = bundle.playlist.track.map { track -> SharedMusicEntry in
             // JSPF extension payloads carry MusicBrainz IDs without making the
             // playlist unreadable to other tools. Keep this path permissive so
             // community-exported playlists can round-trip through the vault.
             let mbids = track.extension?["https://musicbrainz.org/doc/jspf#track"]
-            let artistName = track.creator?.nilIfBlank ?? "Unknown artist"
-            let trackTitle = track.title?.nilIfBlank ?? "Unknown track"
+            let artistName = track.creator?.nilIfBlank ?? SharedMusicEntry.unknownArtist
+            let trackTitle = track.title?.nilIfBlank ?? SharedMusicEntry.unknownTrack
             return SharedMusicEntry(
                 id: UUID(),
                 ownerUsername: username,
@@ -169,11 +294,15 @@ final class SharedMusicVaultStore: ObservableObject {
                 createdAt: bundle.playlist.date,
                 sentAt: nil,
                 receivedAt: Date(),
-                apiStatus: "Imported from JSPF"
-            )
+                apiStatus: SharedMusicEntry.importedFromJSPFStatus
+            ).preparedForImport
         }
-        merge(imported)
-        persist("Imported \(imported.count) JSPF entries.")
+        let added = merge(imported)
+        persist(importStatus(
+            added: added,
+            found: imported.count,
+            allAdded: AppLocalization.string("Imported \(added) JSPF entries.")
+        ))
     }
 
     func makeEntry(
@@ -216,26 +345,27 @@ final class SharedMusicVaultStore: ObservableObject {
             createdAt: now,
             sentAt: direction == .sent ? now : nil,
             receivedAt: direction == .received ? now : nil,
-            apiStatus: "Archived locally"
+            apiStatus: SharedMusicEntry.archivedLocallyStatus
         )
     }
 
-    private var fileURL: URL {
-        files.accountDirectory(username: username).appendingPathComponent("shared-music.json")
-    }
-
     private func reload() {
-        entries = files.load([SharedMusicEntry].self, from: fileURL, fallback: [])
+        archive = VaultArchive(files: files, username: username, fileName: Self.fileName)
+        entries = archive.load()
             .sorted { $0.createdAt > $1.createdAt }
-        status = entries.isEmpty
-            ? AppLocalization.string("No shared entries archived yet.")
-            : AppLocalization.string("Loaded \(entries.count) shared entries.")
+        status = archive.loadedStatus(
+            isEmpty: entries.isEmpty,
+            emptyMessage: AppLocalization.string("No shared entries archived yet."),
+            loadedMessage: AppLocalization.string("Loaded \(entries.count) shared entries.")
+        )
     }
 
-    private func merge(_ imported: [SharedMusicEntry]) {
+    /// Adds the entries the vault does not have yet and returns how many.
+    private func merge(_ imported: [SharedMusicEntry]) -> Int {
         let existingKeys = Set(entries.map(dedupeKey))
         let fresh = imported.filter { !existingKeys.contains(dedupeKey($0)) }
         entries = (fresh + entries).sorted { $0.createdAt > $1.createdAt }
+        return fresh.count
     }
 
     private func dedupeKey(_ entry: SharedMusicEntry) -> String {
@@ -263,7 +393,7 @@ final class SharedMusicVaultStore: ObservableObject {
                     creator: entry.artist.nilIfBlank,
                     album: entry.album?.nilIfBlank,
                     annotation: entry.message?.nilIfBlank,
-                    image: entry.imageURL?.nilIfBlank,
+                    image: VaultLinkPolicy.webLink(entry.imageURL),
                     duration: nil,
                     extension: [
                         "https://musicbrainz.org/doc/jspf#track": OpenPlaylistExtensionPayload(
@@ -307,7 +437,9 @@ final class SharedMusicVaultStore: ObservableObject {
     private func musicBrainzRecordingID(from identifier: String?) -> String? {
         guard let identifier = identifier?.nilIfBlank else { return nil }
         guard let url = URL(string: identifier) else { return nil }
-        guard url.host?.contains("musicbrainz.org") == true, url.path.contains("/recording/") else {
+        guard let host = url.host?.lowercased(),
+              host == "musicbrainz.org" || host.hasSuffix(".musicbrainz.org"),
+              url.path.contains("/recording/") else {
             return nil
         }
         return url.lastPathComponent.nilIfBlank
@@ -315,10 +447,10 @@ final class SharedMusicVaultStore: ObservableObject {
 
     private func persist(_ successStatus: String) {
         do {
-            try files.save(entries, to: fileURL)
-            status = successStatus
+            entries = try archive.save(entries).sorted { $0.createdAt > $1.createdAt }
+            status = archive.status(successStatus)
         } catch {
-            status = error.localizedDescription
+            status = AppLocalization.string("Not saved: \(error.localizedDescription)")
         }
     }
 }
@@ -328,12 +460,16 @@ final class ObsessionVaultStore: ObservableObject {
     @Published private(set) var entries: [ObsessionEntry] = []
     @Published private(set) var status = AppLocalization.string("Obsession vault ready.")
 
+    private static let fileName = "obsessions.json"
+
     private let files: VaultFileStore
     private var username: String
+    private var archive: VaultArchive<ObsessionEntry>
 
     init(username: String = "local", files: VaultFileStore = VaultFileStore()) {
         self.username = username.nilIfBlank ?? "local"
         self.files = files
+        archive = VaultArchive(files: files, username: self.username, fileName: Self.fileName)
         reload()
     }
 
@@ -346,18 +482,18 @@ final class ObsessionVaultStore: ObservableObject {
 
     func add(_ entry: ObsessionEntry) {
         entries.insert(entry, at: 0)
-        persist("Captured obsession.")
+        persist(AppLocalization.string("Captured obsession."))
     }
 
     func delete(_ entry: ObsessionEntry) {
         entries.removeAll { $0.id == entry.id }
-        persist("Deleted obsession.")
+        persist(AppLocalization.string("Deleted obsession."))
     }
 
     func export(to url: URL) throws {
-        let bundle = ObsessionVaultBundle(ownerUsername: username, records: entries)
+        let bundle = ObsessionVaultBundle(ownerUsername: username, records: entries.map(\.preparedForExport))
         try files.writeBundle(bundle, to: url)
-        status = AppLocalization.string("Exported \(entries.count) obsession entries.")
+        status = archive.status(AppLocalization.string("Exported \(entries.count) obsession entries."))
     }
 
     func importBundle(from url: URL) throws {
@@ -366,16 +502,22 @@ final class ObsessionVaultStore: ObservableObject {
               bundle.schemaVersion == 1 else {
             throw VaultStoreError.unsupportedSchema
         }
+        guard bundle.records.count <= VaultImportLimits.maximumRecordCount else {
+            throw VaultStoreError.importTooLarge
+        }
         let imported = bundle.records.map { record in
-            var copy = record
+            var copy = record.preparedForImport
             copy.id = UUID()
             copy.ownerUsername = username
             copy.source = .manualImport
-            copy.firstSeenAt = copy.firstSeenAt
             return copy
         }
-        merge(imported)
-        persist("Imported \(imported.count) obsession entries.")
+        let added = merge(imported)
+        persist(importStatus(
+            added: added,
+            found: imported.count,
+            allAdded: AppLocalization.string("Imported \(added) obsession entries.")
+        ))
     }
 
     func makeEntry(
@@ -412,22 +554,23 @@ final class ObsessionVaultStore: ObservableObject {
         )
     }
 
-    private var fileURL: URL {
-        files.accountDirectory(username: username).appendingPathComponent("obsessions.json")
-    }
-
     private func reload() {
-        entries = files.load([ObsessionEntry].self, from: fileURL, fallback: [])
+        archive = VaultArchive(files: files, username: username, fileName: Self.fileName)
+        entries = archive.load()
             .sorted { $0.firstSeenAt > $1.firstSeenAt }
-        status = entries.isEmpty
-            ? AppLocalization.string("No obsessions captured yet.")
-            : AppLocalization.string("Loaded \(entries.count) obsessions.")
+        status = archive.loadedStatus(
+            isEmpty: entries.isEmpty,
+            emptyMessage: AppLocalization.string("No obsessions captured yet."),
+            loadedMessage: AppLocalization.string("Loaded \(entries.count) obsessions.")
+        )
     }
 
-    private func merge(_ imported: [ObsessionEntry]) {
+    /// Adds the entries the vault does not have yet and returns how many.
+    private func merge(_ imported: [ObsessionEntry]) -> Int {
         let existingKeys = Set(entries.map(dedupeKey))
         let fresh = imported.filter { !existingKeys.contains(dedupeKey($0)) }
         entries = (fresh + entries).sorted { $0.firstSeenAt > $1.firstSeenAt }
+        return fresh.count
     }
 
     private func dedupeKey(_ entry: ObsessionEntry) -> String {
@@ -435,16 +578,17 @@ final class ObsessionVaultStore: ObservableObject {
             entry.musicBrainzRecordingID?.lowercased() ?? "",
             entry.artist.lowercased(),
             entry.track.lowercased(),
+            entry.note?.lowercased() ?? "",
             entry.setAt.map { Calendar.current.startOfDay(for: $0).timeIntervalSince1970.description } ?? ""
         ].joined(separator: "|")
     }
 
     private func persist(_ successStatus: String) {
         do {
-            try files.save(entries, to: fileURL)
-            status = successStatus
+            entries = try archive.save(entries).sorted { $0.firstSeenAt > $1.firstSeenAt }
+            status = archive.status(successStatus)
         } catch {
-            status = error.localizedDescription
+            status = AppLocalization.string("Not saved: \(error.localizedDescription)")
         }
     }
 

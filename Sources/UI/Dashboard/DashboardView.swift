@@ -5,6 +5,7 @@ import UniformTypeIdentifiers
 
 struct DashboardView: View {
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.openURL) private var openURL
     @EnvironmentObject private var scrobbleService: ScrobbleService
     @State private var moodPalette = DashboardMoodPalette.fallback
@@ -82,7 +83,7 @@ struct DashboardView: View {
                             RoundedRectangle(cornerRadius: 16, style: .continuous)
                                 .strokeBorder(cardBorderColor, lineWidth: 1)
                         )
-                        .animation(.easeInOut(duration: 0.45), value: moodPalette)
+                        .animation(reduceMotion ? nil : .easeInOut(duration: 0.45), value: moodPalette)
                     } else {
                         dashboardEmptyState
                     }
@@ -99,7 +100,7 @@ struct DashboardView: View {
                 artworkURL: dashboardHeroImageURL
             )
             await MainActor.run {
-                withAnimation(.easeInOut(duration: 0.55)) {
+                withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.55)) {
                     moodPalette = palette
                 }
             }
@@ -298,6 +299,9 @@ struct DashboardView: View {
                 .help(scrobbleService.listenBrainzCurrentTrackLoved
                     ? AppLocalization.string("Unlove on ListenBrainz")
                     : AppLocalization.string("Love on ListenBrainz"))
+                .accessibilityLabel(scrobbleService.listenBrainzCurrentTrackLoved
+                    ? AppLocalization.string("Unlove on ListenBrainz")
+                    : AppLocalization.string("Love on ListenBrainz"))
                 .foregroundStyle(scrobbleService.listenBrainzCurrentTrackLoved ? .pink : .secondary)
 
                 Button {
@@ -306,6 +310,7 @@ struct DashboardView: View {
                     Image(systemName: "heart.text.square")
                 }
                 .help("Capture obsession")
+                .accessibilityLabel("Capture obsession")
                 .foregroundStyle(.secondary)
 
                 Button {
@@ -314,6 +319,7 @@ struct DashboardView: View {
                     Image(systemName: "square.and.arrow.up")
                 }
                 .help("Archive share")
+                .accessibilityLabel("Archive share")
                 .foregroundStyle(.secondary)
             }
             .buttonStyle(.plain)
@@ -568,7 +574,7 @@ struct DashboardView: View {
             HTMLSummaryText(rawHTML: information.summary, fontSize: fontSize)
                 .fixedSize(horizontal: false, vertical: true)
             if let sourceURL = information.sourceURL {
-                Button("Fuente: \(editorialProviderTitle(information.provider))") {
+                Button("Source: \(editorialProviderTitle(information.provider))") {
                     openURL(sourceURL)
                 }
                 .buttonStyle(.link)
@@ -579,16 +585,16 @@ struct DashboardView: View {
 
     private func editorialTitle(for level: EditorialLevel) -> String {
         switch level {
-        case .track: return "Información de la pista"
-        case .album: return "Información del álbum / EP"
-        case .artist: return "Contexto del artista"
+        case .track: return AppLocalization.string("Track information")
+        case .album: return AppLocalization.string("Album / EP information")
+        case .artist: return AppLocalization.string("Artist context")
         }
     }
 
     private func editorialProviderTitle(_ provider: EditorialProvider) -> String {
         switch provider {
         case .wikipedia: return "Wikipedia"
-        case .compatibilityAPI: return "proveedor de música"
+        case .compatibilityAPI: return AppLocalization.string("music provider")
         }
     }
 
@@ -621,6 +627,19 @@ struct DashboardView: View {
         return fragments
     }
 
+    /// MusicBrainz artist types are fixed English words. Unknown ones are left
+    /// out rather than shown in English inside a translated sentence.
+    private func localizedArtistType(_ type: String?) -> String? {
+        switch type?.lowercased() {
+        case "group": return AppLocalization.string("group")
+        case "person": return AppLocalization.string("person")
+        case "orchestra": return AppLocalization.string("orchestra")
+        case "choir": return AppLocalization.string("choir")
+        case "character": return AppLocalization.string("character")
+        default: return nil
+        }
+    }
+
     private var artistSummaryText: String {
         if let summary = scrobbleService.currentOpenEntityDetails?.artistSummaryForPreferredAppLanguage {
             return summary
@@ -633,13 +652,13 @@ struct DashboardView: View {
         if let details = scrobbleService.currentOpenEntityDetails {
             var fragments: [String] = []
             if let profile = scrobbleService.currentOpenEnrichment?.artistProfile {
-                let type = profile.type?.nilIfBlank ?? details.type?.nilIfBlank
+                let type = localizedArtistType(profile.type?.nilIfBlank ?? details.type?.nilIfBlank)
                 var leading = AppLocalization.localizedStringWithFormat(
                     AppLocalization.string("%@ is indexed in ListenBrainz"),
                     details.artistName
                 )
                 if let type {
-                    leading += AppLocalization.localizedStringWithFormat(AppLocalization.string(" as %@"), type.lowercased())
+                    leading += AppLocalization.localizedStringWithFormat(AppLocalization.string(" as %@"), type)
                 }
                 if let beginYear = profile.beginYear {
                     leading += AppLocalization.localizedStringWithFormat(AppLocalization.string(" formed in %lld"), Int64(beginYear))
@@ -649,11 +668,11 @@ struct DashboardView: View {
                     fragments.append(AppLocalization.localizedStringWithFormat(AppLocalization.string("Area: %@."), area))
                 }
             } else {
-                if let type = details.type?.nilIfBlank {
+                if let type = localizedArtistType(details.type?.nilIfBlank) {
                     fragments.append(AppLocalization.localizedStringWithFormat(
                         AppLocalization.string("%@ is indexed in MusicBrainz as %@."),
                         details.artistName,
-                        type.lowercased()
+                        type
                     ))
                 } else {
                     fragments.append(AppLocalization.localizedStringWithFormat(

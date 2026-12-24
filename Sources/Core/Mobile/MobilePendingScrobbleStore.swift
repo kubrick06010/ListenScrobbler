@@ -1,17 +1,25 @@
 import Foundation
+import OSLog
 
 public struct MobilePendingScrobble: Codable, Equatable, Identifiable {
     public let id: String
     public let libraryItemID: String
     public let candidate: MobileScrobbleCandidate
+    /// The ListenBrainz account that was connected when the play was found.
+    /// `nil` when that is unknown; such an item is kept but never submitted.
+    public var accountName: String?
     public var attempts: Int
     public var lastError: String?
     public var createdAt: Date
     public var updatedAt: Date
+    /// ListenBrainz refused this listen for good. It stays visible but is not
+    /// sent again. Optional because older queues do not have it.
+    public var isRefused: Bool?
 
     public init(
         libraryItemID: String,
         candidate: MobileScrobbleCandidate,
+        accountName: String?,
         attempts: Int = 0,
         lastError: String? = nil,
         createdAt: Date = Date(),
@@ -19,6 +27,7 @@ public struct MobilePendingScrobble: Codable, Equatable, Identifiable {
     ) {
         self.libraryItemID = libraryItemID
         self.candidate = candidate
+        self.accountName = accountName
         self.attempts = attempts
         self.lastError = lastError
         self.createdAt = createdAt
@@ -45,6 +54,10 @@ public struct MobilePendingScrobble: Codable, Equatable, Identifiable {
         ].joined(separator: "\u{1f}")
     }
 
+    public func belongs(to account: String) -> Bool {
+        accountName?.caseInsensitiveCompare(account) == .orderedSame
+    }
+
     public mutating func recordFailure(_ message: String, at date: Date = Date()) {
         attempts += 1
         lastError = message
@@ -53,77 +66,74 @@ public struct MobilePendingScrobble: Codable, Equatable, Identifiable {
 }
 
 public protocol MobilePendingScrobbleStoring {
-    func load() -> [MobilePendingScrobble]
-    func save(_ pending: [MobilePendingScrobble])
-    func removeAll()
+    func load() throws -> [MobilePendingScrobble]
+    func save(_ pending: [MobilePendingScrobble]) throws
 }
 
 public final class MobilePendingScrobbleStore: MobilePendingScrobbleStoring {
-    public static let defaultKey = "ios.music-library-scrobbler.pending"
+    static let legacyKey = "ios.music-library-scrobbler.pending"
 
+    private let file: MobileDataFile
     private let defaults: UserDefaults
-    private let key: String
+    private let logger = Logger(subsystem: "org.listenscrobbler.app.ios", category: "music-library-scanner")
 
-    public init(defaults: UserDefaults = .standard, key: String = defaultKey) {
+    public init(directory: URL? = nil, defaults: UserDefaults = .standard) {
+        self.file = MobileDataFile(name: "pending-listens.json", directory: directory)
         self.defaults = defaults
-        self.key = key
     }
 
-    public func load() -> [MobilePendingScrobble] {
-        guard let data = defaults.data(forKey: key),
-              let decoded = try? JSONDecoder().decode([MobilePendingScrobble].self, from: data) else {
-            return []
+    public func load() throws -> [MobilePendingScrobble] {
+        guard let data = try file.read() else { return [] }
+        if let pending = try? JSONDecoder().decode([MobilePendingScrobble].self, from: data) {
+            return pending
         }
-
-        return decoded
+        let salvaged = try salvage(data)
+        try save(salvaged)
+        return salvaged
     }
 
-    public func save(_ pending: [MobilePendingScrobble]) {
-        guard let data = try? JSONEncoder().encode(pending) else { return }
-        defaults.set(data, forKey: key)
+    public func save(_ pending: [MobilePendingScrobble]) throws {
+        try file.write(JSONEncoder().encode(pending))
     }
 
-    public func removeAll() {
-        defaults.removeObject(forKey: key)
-    }
-}
+    /// Moves the queue of earlier versions out of `UserDefaults`. Those
+    /// versions did not record an account, so the caller names it.
+    public func migrateLegacyData(accountName: String?) throws {
+        guard let data = defaults.data(forKey: Self.legacyKey) else { return }
 
-public enum MobilePendingScrobbleQueue {
-    public static func upsertFailure(
-        libraryItemID: String,
-        candidate: MobileScrobbleCandidate,
-        errorMessage: String,
-        into pending: [MobilePendingScrobble],
-        now: Date = Date()
-    ) -> [MobilePendingScrobble] {
-        let id = MobilePendingScrobble.makeID(libraryItemID: libraryItemID, candidate: candidate)
-        var next = pending
-
-        if let index = next.firstIndex(where: { $0.id == id }) {
-            next[index].recordFailure(errorMessage, at: now)
-        } else {
-            var item = MobilePendingScrobble(
-                libraryItemID: libraryItemID,
-                candidate: candidate,
-                createdAt: now,
-                updatedAt: now
+        let legacy = try (try? JSONDecoder().decode([MobilePendingScrobble].self, from: data)) ?? salvage(data)
+        var pending = try load()
+        for item in legacy where !pending.contains(where: { $0.id == item.id }) {
+            pending.append(
+                MobilePendingScrobble(
+                    libraryItemID: item.libraryItemID,
+                    candidate: item.candidate,
+                    accountName: accountName,
+                    attempts: item.attempts,
+                    lastError: item.lastError,
+                    createdAt: item.createdAt,
+                    updatedAt: item.updatedAt
+                )
             )
-            item.recordFailure(errorMessage, at: now)
-            next.append(item)
         }
-
-        return next.sorted { lhs, rhs in
-            if lhs.createdAt == rhs.createdAt {
-                return lhs.id < rhs.id
-            }
-            return lhs.createdAt < rhs.createdAt
-        }
+        try save(pending)
+        defaults.removeObject(forKey: Self.legacyKey)
     }
 
-    public static func removing(
-        _ item: MobilePendingScrobble,
-        from pending: [MobilePendingScrobble]
-    ) -> [MobilePendingScrobble] {
-        pending.filter { $0.id != item.id }
+    /// Recovers the readable items after keeping a copy of the original.
+    private func salvage(_ data: Data) throws -> [MobilePendingScrobble] {
+        try file.preserveUnreadableCopy(of: data)
+        let entries = (try? JSONDecoder().decode([SalvagedEntry].self, from: data)) ?? []
+        let salvaged = entries.compactMap(\.item)
+        logger.error("Pending queue was damaged; recovered \(salvaged.count, privacy: .public) of \(entries.count, privacy: .public) items and kept a copy")
+        return salvaged
+    }
+
+    private struct SalvagedEntry: Decodable {
+        let item: MobilePendingScrobble?
+
+        init(from decoder: Decoder) {
+            item = try? MobilePendingScrobble(from: decoder)
+        }
     }
 }

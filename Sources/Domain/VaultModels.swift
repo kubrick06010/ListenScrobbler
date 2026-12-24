@@ -20,7 +20,92 @@ extension Track {
     }
 }
 
+enum VaultImportLimits {
+    static let maximumFileSize = 50_000_000
+    static let maximumRecordCount = 50_000
+    static let maximumNameLength = 1_000
+    static let maximumTextLength = 50_000
+    static let maximumRecipientCount = 500
+}
+
+/// Vault files are exchanged between people, so an imported link or image
+/// address was chosen by someone else and is not trusted as it stands.
+enum VaultLinkPolicy {
+    /// Hosts of the providers in `ArtworkProvider` that need no credentials,
+    /// plus the image hosts of the supported players. Loading an image tells
+    /// its server who is looking, so imported entries load from these only.
+    private static let artworkDomains = [
+        "coverartarchive.org", "archive.org", "wikimedia.org", "wikipedia.org",
+        "musicbrainz.org", "listenbrainz.org", "metabrainz.org",
+        "deezer.com", "dzcdn.net", "discogs.com",
+        "scdn.co", "spotifycdn.com", "mzstatic.com"
+    ]
+
+    /// Only http(s) with a host. A user name in the address is refused because
+    /// it is used to pass one site off as another.
+    static func webURL(_ string: String?) -> URL? {
+        guard let string = string?.nilIfBlank, string.utf8.count <= 4_096,
+              let url = URL(string: string),
+              let scheme = url.scheme?.lowercased(), scheme == "http" || scheme == "https",
+              url.host?.nilIfBlank != nil,
+              url.user == nil, url.password == nil else {
+            return nil
+        }
+        return url
+    }
+
+    static func webLink(_ string: String?) -> String? {
+        webURL(string) == nil ? nil : string?.nilIfBlank
+    }
+
+    static func displayArtworkURL(_ resolution: ArtworkResolution?, isImported: Bool) -> URL? {
+        guard let address = resolution?.automaticArtworkResolution?.url else { return nil }
+        return isImported ? trustedArtworkURL(address) : URL(string: address)
+    }
+
+    /// Artwork as it may leave or enter this Mac: never the path of a file.
+    static func portableArtwork(_ resolution: ArtworkResolution?) -> ArtworkResolution? {
+        guard let resolution, webURL(resolution.url) != nil else { return nil }
+        return ArtworkResolution(
+            url: resolution.url,
+            level: resolution.level,
+            provider: resolution.provider,
+            sourceURL: webLink(resolution.sourceURL)
+        )
+    }
+
+    /// An image on an unknown host is kept as an address without provenance,
+    /// which is never loaded automatically.
+    static func importedArtwork(_ resolution: ArtworkResolution?) -> ArtworkResolution? {
+        guard let resolution = portableArtwork(resolution) else { return nil }
+        return trustedArtworkURL(resolution.url) == nil
+            ? .legacy(url: resolution.url, level: resolution.level)
+            : resolution
+    }
+
+    private static func trustedArtworkURL(_ address: String) -> URL? {
+        guard let url = webURL(address), let host = url.host?.lowercased(),
+              artworkDomains.contains(where: { host == $0 || host.hasSuffix(".\($0)") }) else {
+            return nil
+        }
+        return url
+    }
+}
+
+private extension String {
+    func cut(to length: Int) -> String {
+        String(unicodeScalars.prefix(length))
+    }
+}
+
 struct SharedMusicEntry: Codable, Identifiable, Equatable {
+    /// Values of `apiStatus` and of nameless imported tracks. They are stored
+    /// and exported, so they stay in English and are translated when shown.
+    static let archivedLocallyStatus = "Archived locally"
+    static let importedFromJSPFStatus = "Imported from JSPF"
+    static let unknownArtist = "Unknown artist"
+    static let unknownTrack = "Unknown track"
+
     enum EntityKind: String, Codable, CaseIterable, Identifiable {
         case track
         case artist
@@ -231,8 +316,49 @@ struct SharedMusicEntry: Codable, Identifiable, Equatable {
         return joined.isEmpty ? ownerUsername : joined
     }
 
+    var apiStatusDisplayName: String {
+        switch apiStatus {
+        case Self.archivedLocallyStatus:
+            return AppLocalization.string("Archived locally")
+        case Self.importedFromJSPFStatus:
+            return AppLocalization.string("Imported from JSPF")
+        default:
+            return apiStatus?.nilIfBlank ?? source.displayName
+        }
+    }
+
+    /// The web page of the entry, or nil when the stored value is not one.
     var sourceURL: String? {
-        compatibilityURL?.nilIfBlank
+        VaultLinkPolicy.webLink(compatibilityURL)
+    }
+
+    var displayArtworkURL: URL? {
+        VaultLinkPolicy.displayArtworkURL(artworkResolution, isImported: source != .appLocal)
+    }
+
+    var preparedForExport: SharedMusicEntry {
+        var copy = self
+        copy.compatibilityURL = sourceURL
+        copy.artworkResolution = VaultLinkPolicy.portableArtwork(artworkResolution)
+        return copy
+    }
+
+    var preparedForImport: SharedMusicEntry {
+        let name = VaultImportLimits.maximumNameLength
+        var copy = self
+        copy.artist = artist.cut(to: name)
+        copy.track = track?.cut(to: name)
+        copy.album = album?.cut(to: name)
+        copy.recipients = recipients.prefix(VaultImportLimits.maximumRecipientCount).map { $0.cut(to: name) }
+        copy.sender = sender?.cut(to: name)
+        copy.message = message?.cut(to: VaultImportLimits.maximumTextLength)
+        copy.compatibilityURL = sourceURL
+        copy.musicBrainzArtistID = musicBrainzArtistID?.cut(to: name)
+        copy.musicBrainzRecordingID = musicBrainzRecordingID?.cut(to: name)
+        copy.musicBrainzReleaseID = musicBrainzReleaseID?.cut(to: name)
+        copy.artworkResolution = VaultLinkPolicy.importedArtwork(artworkResolution)
+        copy.apiStatus = apiStatus?.cut(to: name)
+        return copy
     }
 }
 
@@ -362,8 +488,39 @@ struct ObsessionEntry: Codable, Identifiable, Equatable {
         try container.encode(source, forKey: .source)
     }
 
+    /// The web page of the entry, or nil when the stored value is not one.
     var sourceURL: String? {
-        compatibilityURL?.nilIfBlank
+        VaultLinkPolicy.webLink(compatibilityURL)
+    }
+
+    var displayArtworkURL: URL? {
+        VaultLinkPolicy.displayArtworkURL(
+            artworkResolution,
+            isImported: source == .manualImport || source == .webImport
+        )
+    }
+
+    var preparedForExport: ObsessionEntry {
+        var copy = self
+        copy.compatibilityURL = sourceURL
+        copy.artworkResolution = VaultLinkPolicy.portableArtwork(artworkResolution)
+        return copy
+    }
+
+    var preparedForImport: ObsessionEntry {
+        let name = VaultImportLimits.maximumNameLength
+        var copy = self
+        copy.artist = artist.cut(to: name)
+        copy.track = track.cut(to: name)
+        copy.album = album?.cut(to: name)
+        copy.note = note?.cut(to: VaultImportLimits.maximumTextLength)
+        copy.compatibilityURL = sourceURL
+        copy.musicBrainzArtistID = musicBrainzArtistID?.cut(to: name)
+        copy.musicBrainzRecordingID = musicBrainzRecordingID?.cut(to: name)
+        copy.musicBrainzReleaseID = musicBrainzReleaseID?.cut(to: name)
+        copy.rankMarker = rankMarker?.cut(to: name)
+        copy.artworkResolution = VaultLinkPolicy.importedArtwork(artworkResolution)
+        return copy
     }
 }
 
@@ -456,5 +613,63 @@ struct OpenPlaylistExtensionPayload: Codable, Equatable {
         case recordingMbid = "recording_mbid"
         case releaseMbid = "release_mbid"
         case publicFlag = "public"
+    }
+}
+
+// Playlists written by other applications leave out fields, use a list of
+// identifiers as the JSPF specification does, and carry their own extensions.
+// Only a missing track list makes a playlist unusable.
+extension OpenPlaylistJSPF {
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        title = (try? container.decode(String.self, forKey: .title)) ?? ""
+        creator = (try? container.decode(String.self, forKey: .creator)) ?? ""
+        annotation = try? container.decode(String.self, forKey: .annotation)
+        identifier = try? container.decode(String.self, forKey: .identifier)
+        date = (try? container.decode(Date.self, forKey: .date))
+            ?? (try? container.decode(String.self, forKey: .date)).flatMap(Self.dateWithFractionalSeconds)
+            ?? Date()
+        track = try container.decode([OpenPlaylistTrack].self, forKey: .track)
+        self.extension = OpenPlaylistExtensionPayload.readable(in: container, forKey: .extension)
+    }
+
+    private static func dateWithFractionalSeconds(_ string: String) -> Date? {
+        let formatter = ISO8601DateFormatter()
+        formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        return formatter.date(from: string)
+    }
+}
+
+extension OpenPlaylistTrack {
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        identifier = (try? container.decode(String.self, forKey: .identifier))
+            ?? (try? container.decode([String].self, forKey: .identifier))?.first
+        title = try? container.decode(String.self, forKey: .title)
+        creator = try? container.decode(String.self, forKey: .creator)
+        album = try? container.decode(String.self, forKey: .album)
+        annotation = try? container.decode(String.self, forKey: .annotation)
+        image = try? container.decode(String.self, forKey: .image)
+        duration = try? container.decode(Int.self, forKey: .duration)
+        self.extension = OpenPlaylistExtensionPayload.readable(in: container, forKey: .extension)
+    }
+}
+
+private extension OpenPlaylistExtensionPayload {
+    static func readable<Key: CodingKey>(
+        in container: KeyedDecodingContainer<Key>,
+        forKey key: Key
+    ) -> [String: OpenPlaylistExtensionPayload]? {
+        (try? container.decode([String: LossyDecodable<OpenPlaylistExtensionPayload>].self, forKey: key))?
+            .compactMapValues(\.value)
+    }
+}
+
+/// Lets one unreadable element be skipped instead of failing its whole list.
+struct LossyDecodable<Value: Decodable>: Decodable {
+    let value: Value?
+
+    init(from decoder: Decoder) throws {
+        value = try? Value(from: decoder)
     }
 }

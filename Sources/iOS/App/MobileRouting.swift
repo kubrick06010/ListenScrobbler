@@ -46,7 +46,7 @@ struct MobileManualScrobbleDraft: Identifiable, Equatable {
     static let empty = MobileManualScrobbleDraft(title: "", artist: "", album: "")
 }
 
-enum MobileAppRoute {
+enum MobileAppRoute: Equatable {
     case tab(MobileTab)
     case manualScrobble(MobileManualScrobbleDraft)
     case refreshListenBrainz

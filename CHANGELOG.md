@@ -1,6 +1,67 @@
 # Changelog
 
-## Unreleased
+## 1.2.0 - 2026-12-24
+
+### Added
+
+- Pinning a saved obsession on ListenBrainz is now a separate choice. Saving
+  stays on the Mac and no longer publishes the note.
+- The queue shows listens that ListenBrainz refused, belong to another account,
+  or could not be read, with actions to retry, send, or remove them.
+- iOS stores the ListenBrainz token in the Keychain and has a privacy manifest.
+- Installation and privacy guides, and a SHA-256 file for each download.
+
+### Fixed
+
+- Pausing and resuming a track keeps its listen count and original start time.
+  Long tracks are no longer counted twice, and neither is a track that was
+  playing when the app restarted.
+- Deleting, loving, and pinning listens works again after ListenBrainz moved the
+  recording identifier in its responses.
+- Love, share, and save apply to the track on screen right after it changes.
+- Queued listens stay with the account that heard them, and one failing listen
+  no longer delays the others. Rate limits from ListenBrainz are respected.
+- Damaged queue and vault files are kept as a copy instead of being overwritten.
+- The scrobbling and submission switches apply immediately and are remembered.
+- Clearing the queue or turning scrobbling off stops a submission in progress.
+- Apple Music tracks longer than 16 minutes, sleep, and pauses in another player
+  are measured correctly.
+- Changing item, range, or account quickly no longer shows data from the
+  previous one, and leaving a page is not reported as an error.
+- Playing a paused track again from the start counts as a new listen, and jumping
+  within a track does not. A track followed by a podcast or stream is no longer
+  counted as if it had kept playing.
+- Two running copies of the app no longer drop each other's queued listens.
+- Charts use the correct dates, show one period, and label all-time totals.
+- Social no longer crashes on duplicate artists, and playlists can be created
+  from recommendations. They are private by default.
+- All requests use the manual proxy, proxy passwords work, and an incomplete
+  proxy sends nothing.
+- iOS keeps working after a failed refresh, keeps the current token until a new
+  one is verified, and skips listens that are already on ListenBrainz.
+- Listens that iOS saved without their account can be sent or deleted.
+- iOS widgets are readable in dark mode and refresh after account changes.
+- An invalid ListenBrainz token pauses submissions until it is replaced.
+- MusicBrainz requests are limited to one per second and retried after a 503.
+
+### Changed
+
+- Revised the translations in all 11 languages. Review by native speakers is
+  welcome.
+- Destructive actions ask for confirmation, and failed ones say so.
+- Improved VoiceOver labels and support for Reduce Motion.
+- Listens report the running app version to ListenBrainz.
+- Test launches no longer use the real player, account, token, or queue.
+- Pull requests also build the iOS app and the signed release app.
+- Advanced macOS to version `1.2.0` build `14`.
+
+### Security
+
+- The macOS app is built with the hardened runtime and without the debugging
+  entitlement that let other programs of the same user read its memory.
+- The queue, session, and proxy password files are readable only by their owner.
+- Imported vault entries accept only web links.
+- iOS no longer writes usernames or track titles to the public system log.
 
 ## 1.1.7 - 2026-12-04
 
@@ -194,9 +255,9 @@
 - `xcodebuild test -project ListenScrobbler.xcodeproj -scheme ListenScrobbler -destination 'platform=macOS'`
 - `xcodebuild build -project ListenScrobbler.xcodeproj -scheme ListenScrobbleriOS -destination 'platform=iOS Simulator,name=iPhone 17 Pro,OS=26.5' CODE_SIGNING_ALLOWED=NO`
 - `xcodebuild build -project ListenScrobbler.xcodeproj -scheme ListenScrobbleriOS -destination 'platform=iOS Simulator,name=iPhone 17 Pro,OS=26.5' -derivedDataPath tmp/ios-simulator-verify CODE_SIGNING_ALLOWED=NO`
-- `xcodebuild build -project ListenScrobbler.xcodeproj -scheme ListenScrobbleriOS -destination 'platform=iOS,id=00008120-0004388834C3601E' -derivedDataPath tmp/ios-device-derived CODE_SIGN_STYLE=Automatic -allowProvisioningUpdates`
-- `xcrun devicectl device install app --device A04FE658-891B-575D-A47B-26424DACB600 tmp/ios-device-derived/Build/Products/Debug-iphoneos/ListenScrobbler.app`
-- `xcrun devicectl device process launch --device A04FE658-891B-575D-A47B-26424DACB600 --terminate-existing org.listenscrobbler.app.ios`
+- `xcodebuild build -project ListenScrobbler.xcodeproj -scheme ListenScrobbleriOS -destination 'platform=iOS,id=<device-udid>' -derivedDataPath tmp/ios-device-derived CODE_SIGN_STYLE=Automatic -allowProvisioningUpdates`
+- `xcrun devicectl device install app --device <device-id> tmp/ios-device-derived/Build/Products/Debug-iphoneos/ListenScrobbler.app`
+- `xcrun devicectl device process launch --device <device-id> --terminate-existing org.listenscrobbler.app.ios`
 - `bash -n tools/ios_device_validation.sh`
 - `git diff --check`
 

@@ -7,47 +7,109 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: "Existing tag to publish, for example v0.1.1"
+        description: "Existing tag to publish, for example v1.1.8"
         required: true
         type: string
 
-permissions:
-  contents: write
+permissions: {}
+
+concurrency:
+  group: release-${{ inputs.tag || github.ref_name }}
+  cancel-in-progress: false
 
 jobs:
-  macos-release:
-    name: Build and publish macOS release
+  build:
+    name: Build and sign macOS app
     runs-on: macos-15
+    timeout-minutes: 90
+    # This job runs code from the repository, so it cannot write to GitHub.
+    permissions:
+      contents: read
 
     env:
       APP_NAME: ListenScrobbler
       PROJECT: ListenScrobbler.xcodeproj
       SCHEME: ListenScrobbler
 
-    steps:
-      - name: Checkout
-        uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
+    outputs:
+      tag: ${{ steps.release.outputs.tag }}
+      version: ${{ steps.release.outputs.version }}
+      asset: ${{ steps.release.outputs.asset }}
 
+    steps:
       - name: Resolve release tag
         id: release
         shell: bash
+        env:
+          INPUT_TAG: ${{ inputs.tag }}
         run: |
           set -euo pipefail
 
-          if [[ "${{ github.event_name }}" == "workflow_dispatch" ]]; then
-            tag="${{ inputs.tag }}"
-            git fetch --tags --force
-            git checkout "$tag"
-          else
-            tag="${GITHUB_REF_NAME}"
+          tag="${INPUT_TAG:-$GITHUB_REF_NAME}"
+          if ! [[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::Release tags must look like v1.2.3."
+            exit 1
           fi
 
           version="${tag#v}"
-          echo "tag=$tag" >> "$GITHUB_OUTPUT"
-          echo "version=$version" >> "$GITHUB_OUTPUT"
-          echo "asset=${APP_NAME}-${version}-macOS.zip" >> "$GITHUB_OUTPUT"
+          {
+            echo "tag=$tag"
+            echo "version=$version"
+            echo "asset=${APP_NAME}-${version}-macOS.zip"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Checkout tag
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: refs/tags/${{ steps.release.outputs.tag }}
+          persist-credentials: false
+
+      - name: Check tag against app version
+        shell: bash
+        env:
+          TAG: ${{ steps.release.outputs.tag }}
+        run: |
+          set -euo pipefail
+
+          settings="$(xcodebuild -showBuildSettings \
+            -project "$PROJECT" \
+            -target "$APP_NAME" \
+            -configuration Release)"
+          version="$(awk -F ' = ' '$1 ~ /^ *MARKETING_VERSION$/ { v = $2 } END { print v }' <<< "$settings")"
+          scripts/check-release-version.sh "$TAG" "$version"
+
+      - name: Check signing secrets
+        id: signing
+        shell: bash
+        env:
+          CERTIFICATE_P12_BASE64: ${{ secrets.MACOS_CERTIFICATE_P12_BASE64 }}
+          CERTIFICATE_PASSWORD: ${{ secrets.MACOS_CERTIFICATE_PASSWORD }}
+          NOTARY_KEY_P8: ${{ secrets.NOTARY_KEY_P8 }}
+          NOTARY_KEY_ID: ${{ secrets.NOTARY_KEY_ID }}
+          NOTARY_ISSUER_ID: ${{ secrets.NOTARY_ISSUER_ID }}
+        run: |
+          set -euo pipefail
+
+          present=0
+          for name in CERTIFICATE_P12_BASE64 CERTIFICATE_PASSWORD NOTARY_KEY_P8 NOTARY_KEY_ID NOTARY_ISSUER_ID; do
+            if [[ -n "${!name}" ]]; then
+              present=$((present + 1))
+            fi
+          done
+
+          case "$present" in
+            0)
+              echo "notarize=false" >> "$GITHUB_OUTPUT"
+              echo "::notice::No Apple signing secrets: the app will be signed ad-hoc and not notarized."
+              ;;
+            5)
+              echo "notarize=true" >> "$GITHUB_OUTPUT"
+              ;;
+            *)
+              echo "::error::Only $present of the 5 Apple signing secrets are set. Set all of them or none."
+              exit 1
+              ;;
+          esac
 
       - name: Run tests
         run: |
@@ -63,31 +125,105 @@ jobs:
             -scheme "$SCHEME" \
             -configuration Release \
             -destination 'platform=macOS' \
-            -derivedDataPath "$RUNNER_TEMP/DerivedData"
+            -derivedDataPath "$RUNNER_TEMP/DerivedData" \
+            CODE_SIGN_INJECT_BASE_ENTITLEMENTS=NO
+
+      - name: Sign ad-hoc
+        if: steps.signing.outputs.notarize != 'true'
+        run: scripts/sign-macos-app.sh "$RUNNER_TEMP/DerivedData/Build/Products/Release/$APP_NAME.app"
+
+      - name: Sign with Developer ID and notarize
+        if: steps.signing.outputs.notarize == 'true'
+        shell: bash
+        env:
+          CERTIFICATE_P12_BASE64: ${{ secrets.MACOS_CERTIFICATE_P12_BASE64 }}
+          CERTIFICATE_PASSWORD: ${{ secrets.MACOS_CERTIFICATE_PASSWORD }}
+          NOTARY_KEY_P8: ${{ secrets.NOTARY_KEY_P8 }}
+          NOTARY_KEY_ID: ${{ secrets.NOTARY_KEY_ID }}
+          NOTARY_ISSUER_ID: ${{ secrets.NOTARY_ISSUER_ID }}
+        run: |
+          set -euo pipefail
+          umask 077
+
+          app="$RUNNER_TEMP/DerivedData/Build/Products/Release/$APP_NAME.app"
+          secrets_dir="$(mktemp -d "$RUNNER_TEMP/signing.XXXXXX")"
+          keychain="$secrets_dir/release.keychain-db"
+          cleanup() {
+            security delete-keychain "$keychain" 2>/dev/null || true
+            rm -rf "$secrets_dir"
+          }
+          trap cleanup EXIT
+
+          base64 --decode <<< "$CERTIFICATE_P12_BASE64" > "$secrets_dir/certificate.p12"
+          printf '%s\n' "$NOTARY_KEY_P8" > "$secrets_dir/notary-key.p8"
+
+          keychain_password="$(openssl rand -hex 24)"
+          security create-keychain -p "$keychain_password" "$keychain"
+          security set-keychain-settings -lut 7200 "$keychain"
+          security unlock-keychain -p "$keychain_password" "$keychain"
+          security import "$secrets_dir/certificate.p12" -k "$keychain" \
+            -P "$CERTIFICATE_PASSWORD" -T /usr/bin/codesign
+          security set-key-partition-list -S apple-tool:,apple: \
+            -s -k "$keychain_password" "$keychain" > /dev/null
+          security list-keychains -d user -s "$keychain"
+
+          identities="$(security find-identity -v -p codesigning "$keychain")"
+          identity="$(awk '/"Developer ID Application:/ { id = $2 } END { print id }' <<< "$identities")"
+          if [[ -z "$identity" ]]; then
+            echo "::error::The certificate secret has no valid Developer ID Application identity."
+            exit 1
+          fi
+
+          scripts/sign-macos-app.sh "$app" "$identity"
+          scripts/notarize-macos-app.sh "$app" "$secrets_dir/notary-key.p8"
 
       - name: Package app
-        id: package
         shell: bash
+        env:
+          ASSET: ${{ steps.release.outputs.asset }}
         run: |
           set -euo pipefail
 
-          app_path="$RUNNER_TEMP/DerivedData/Build/Products/Release/${APP_NAME}.app"
-          asset_path="$RUNNER_TEMP/${{ steps.release.outputs.asset }}"
+          mkdir -p "$RUNNER_TEMP/release"
+          ditto -c -k --keepParent \
+            "$RUNNER_TEMP/DerivedData/Build/Products/Release/$APP_NAME.app" \
+            "$RUNNER_TEMP/release/$ASSET"
+          cd "$RUNNER_TEMP/release"
+          shasum -a 256 "$ASSET" > "$ASSET.sha256"
 
-          test -d "$app_path"
-          ditto -c -k --keepParent "$app_path" "$asset_path"
+      # Checks the app people will download, not the one in the build folder.
+      - name: Verify packaged app
+        shell: bash
+        env:
+          ASSET: ${{ steps.release.outputs.asset }}
+          VERSION: ${{ steps.release.outputs.version }}
+          NOTARIZED: ${{ steps.signing.outputs.notarize }}
+        run: |
+          set -euo pipefail
 
-          echo "asset_path=$asset_path" >> "$GITHUB_OUTPUT"
+          ditto -x -k "$RUNNER_TEMP/release/$ASSET" "$RUNNER_TEMP/unpacked"
+          app="$RUNNER_TEMP/unpacked/$APP_NAME.app"
+          scripts/verify-macos-app.sh "$app" "$VERSION"
+          if [[ "$NOTARIZED" == "true" ]]; then
+            xcrun stapler validate "$app"
+          fi
 
       - name: Build release notes
         shell: bash
+        env:
+          RELEASE_VERSION: ${{ steps.release.outputs.version }}
+          ASSET: ${{ steps.release.outputs.asset }}
+          NOTARIZED: ${{ steps.signing.outputs.notarize }}
         run: |
-          python3 - <<'PY' > "$RUNNER_TEMP/release-notes.md"
+          python3 - <<'PY' > "$RUNNER_TEMP/release/release-notes.md"
           from pathlib import Path
           import os
           import re
 
           version = os.environ["RELEASE_VERSION"]
+          asset = os.environ["ASSET"]
+          guide = f"https://github.com/{os.environ['GITHUB_REPOSITORY']}/blob/v{version}/docs/USER_GUIDE.md#install-on-macos"
+          checksum = Path(os.environ["RUNNER_TEMP"], "release", f"{asset}.sha256").read_text().split()[0]
           changelog = Path("CHANGELOG.md").read_text(encoding="utf-8")
           pattern = rf"^##\s+{re.escape(version)}(?:\s+-[^\n]*)?\n(?P<body>.*?)(?=^##\s+|\Z)"
           match = re.search(pattern, changelog, flags=re.MULTILINE | re.DOTALL)
@@ -99,31 +235,69 @@ jobs:
 
           print(body)
           print()
+          print("### Install")
+          print()
+          if os.environ["NOTARIZED"] == "true":
+              print("- The macOS app is signed with a Developer ID and notarized by Apple.")
+          else:
+              print("- **The macOS app is not notarized by Apple** and has no Developer ID signature, "
+                    "so macOS blocks it the first time you open it.")
+          print(f"- See [how to install, verify, and open it]({guide}).")
+          print(f"- SHA-256: `{checksum}`")
+          print()
           print("### Build Verification")
           print()
           print("- GitHub Actions ran the macOS test suite before packaging.")
-          print("- The attached macOS app is locally signed by the workflow and is not notarized yet.")
+          print("- The packaged app was checked for a valid signature, the hardened runtime, "
+                "and no debugging entitlement.")
           PY
-        env:
-          RELEASE_VERSION: ${{ steps.release.outputs.version }}
 
-      - name: Publish GitHub release
+      - name: Upload release files
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release
+          path: ${{ runner.temp }}/release
+          if-no-files-found: error
+          retention-days: 7
+
+  publish:
+    name: Publish GitHub release
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    # Only this job can write, and it runs no code from the repository.
+    permissions:
+      contents: write
+
+    steps:
+      - name: Download release files
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release
+          path: release
+
+      - name: Publish
         shell: bash
+        working-directory: release
         env:
           GH_TOKEN: ${{ github.token }}
-          TAG: ${{ steps.release.outputs.tag }}
-          VERSION: ${{ steps.release.outputs.version }}
-          ASSET_PATH: ${{ steps.package.outputs.asset_path }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ needs.build.outputs.tag }}
+          VERSION: ${{ needs.build.outputs.version }}
+          ASSET: ${{ needs.build.outputs.asset }}
         run: |
           set -euo pipefail
+
+          sha256sum --check "$ASSET.sha256"
 
           if gh release view "$TAG" >/dev/null 2>&1; then
             gh release edit "$TAG" \
               --title "ListenScrobbler $VERSION" \
-              --notes-file "$RUNNER_TEMP/release-notes.md"
-            gh release upload "$TAG" "$ASSET_PATH" --clobber
+              --notes-file release-notes.md
+            gh release upload "$TAG" "$ASSET" "$ASSET.sha256" --clobber
           else
-            gh release create "$TAG" "$ASSET_PATH" \
+            gh release create "$TAG" "$ASSET" "$ASSET.sha256" \
+              --verify-tag \
               --title "ListenScrobbler $VERSION" \
-              --notes-file "$RUNNER_TEMP/release-notes.md"
+              --notes-file release-notes.md
           fi

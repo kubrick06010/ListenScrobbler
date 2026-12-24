@@ -121,6 +121,7 @@ final class ScrobbleService: ObservableObject {
     @Published private(set) var playbackState = "Stopped"
     @Published private(set) var lastSubmittedAt: Date?
     @Published private(set) var queueFilePath = ""
+    @Published private(set) var queueStorageStatus = ScrobbleQueueStorageStatus()
     @Published private(set) var sessionStatus = AppLocalization.string("Not authenticated")
     @Published private(set) var sessionUsername: String?
     @Published private(set) var listenBrainzEnabled = false
@@ -212,8 +213,15 @@ final class ScrobbleService: ObservableObject {
     private let monitor: PlayerMonitor
     private let sessionStore: CompatibilityAccountsStoring
     private let queueStore: ScrobbleQueueStoring
+    private let defaults: UserDefaults
+    private static let scrobblingEnabledKey = "scrobbling.enabled"
 
-    private var currentTrackStart: Date?
+    // Play time is measured with `playbackClock`, which stands still while the
+    // Mac sleeps and ignores clock corrections. `Date` is only for `startedAt`.
+    private var currentTrackStart: TimeInterval?
+    /// When playback last started or resumed, used to spot duplicate notifications.
+    /// The track was already playing when it was detected.
+    private var wasCurrentTrackDetectedMidway = false
     private var accumulatedPlayTime: TimeInterval = 0
     private var thresholdTask: Task<Void, Never>?
     private var nowPlayingTask: Task<Void, Never>?
@@ -222,14 +230,49 @@ final class ScrobbleService: ObservableObject {
     private var proxyRetryTask: Task<Void, Never>?
     private var proxySettingsObserver: NSObjectProtocol?
     private var isSubmittingQueue = false
+    private struct RetryHold {
+        let until: Date
+        /// The service or the connection failed, not this listen in particular.
+        let isServiceWide: Bool
+    }
+    private struct ServicePause {
+        let until: Date
+        /// The service asked for the wait, so a new connection does not end it.
+        let isRequiredByServer: Bool
+    }
+    /// Not persisted: after a relaunch every job gets a prompt first attempt,
+    /// and `attempts` puts one that keeps failing back on its long delay.
+    private var retryHolds: [UUID: RetryHold] = [:]
+    private var servicePauses: [ScrobbleBackend: ServicePause] = [:]
+    private let initialRetryDelaySeconds = 2
+    private let maximumRetryDelaySeconds = 7200
+    /// The credentials ListenBrainz last answered with 401. Submissions stay
+    /// paused while these are the ones in use, so a queue does not keep sending
+    /// a token that is known to be bad.
+    private var rejectedListenBrainzCredentials: ListenBrainzCredentials?
+    /// Credentials the server accepted, or could not check, without saying whose
+    /// they are. Some compatible servers have no accounts.
+    private var anonymousListenBrainzCredentials: ListenBrainzCredentials?
     private var progressTask: Task<Void, Never>?
     private var exploreTask: Task<Void, Never>?
+    /// Identifies the detail panel being loaded. Results for another one are
+    /// discarded.
+    private var inspectionID = UUID()
+    /// The range last chosen for the charts, and the request that is allowed to
+    /// fill each of them. Answers to earlier requests are discarded.
+    private var selectedStatsRange = ListenBrainzStatsRange.week
+    private var statsRequestID = UUID()
+    private var artistMapRequestID = UUID()
+    private var artistAffinityRequestID = UUID()
     private var profileTask: Task<Void, Never>?
     private var friendsRefreshTask: Task<Void, Never>?
     private var separationTask: Task<Void, Never>?
     private var hasQueuedCurrentTrack = false
     private var hasSentNowPlayingForCurrentTrack = false
     private var currentListenBrainzRecordingMSID: String?
+    /// Songs loved in this session. ListenBrainz does not include feedback in
+    /// the listens it returns.
+    private var lovedSongs: Set<String> = []
     private var recentScrobbles: [String: Date] = [:]
     private var friendGraphCache: [String: [String]] = [:]
     // Two graph depths are kept on purpose: quick probes keep list rows cheap,
@@ -238,6 +281,8 @@ final class ScrobbleService: ObservableObject {
     private let quickSeparationDepth = 6
     private let detailedSeparationDepth = 24
     private let retryJitter: () -> Double
+    private let retryClock: () -> Date
+    private let playbackClock: () -> TimeInterval
     private let sleepFunction: @Sendable (UInt64) async -> Void
     private let reachabilityMonitor: NetworkReachabilityMonitoring
     private let notificationCenter: NotificationCenter
@@ -298,7 +343,10 @@ final class ScrobbleService: ObservableObject {
         monitor: PlayerMonitor = makeDefaultPlayerMonitor(),
         sessionStore: CompatibilityAccountsStoring = CompatibilitySessionStore(),
         queueStore: ScrobbleQueueStoring = ScrobbleQueueStore(),
+        defaults: UserDefaults = .standard,
         retryJitter: @escaping () -> Double = { Double.random(in: 0.85...1.15) },
+        retryClock: @escaping () -> Date = { Date() },
+        playbackClock: @escaping () -> TimeInterval = { ProcessInfo.processInfo.systemUptime },
         sleepFunction: @escaping @Sendable (UInt64) async -> Void = { nanos in
             try? await Task.sleep(nanoseconds: nanos)
         },
@@ -326,12 +374,17 @@ final class ScrobbleService: ObservableObject {
         self.musicBrainz = musicBrainz
         self.sessionStore = sessionStore
         self.queueStore = queueStore
+        self.defaults = defaults
         self.retryJitter = retryJitter
+        self.retryClock = retryClock
+        self.playbackClock = playbackClock
         self.sleepFunction = sleepFunction
         self.reachabilityMonitor = reachabilityMonitor
         self.notificationCenter = notificationCenter
         self.proxyRetryDebounceNanoseconds = proxyRetryDebounceNanoseconds
+        self.scrobblingEnabled = defaults.object(forKey: Self.scrobblingEnabledKey) as? Bool ?? true
         self.queuedSubmissionJobs = queueStore.loadJobs()
+        self.queueStorageStatus = queueStore.storageStatus
         self.queuedScrobbles = uniqueQueuedTracks(from: self.queuedSubmissionJobs)
         self.apiConfigured = self.api.isConfigured
         self.monitorStatus = monitor.statusDescription
@@ -339,6 +392,7 @@ final class ScrobbleService: ObservableObject {
         self.storedAccounts = sessionStore.allSessions()
         refreshListenBrainzState()
         refreshBackendName()
+        adoptOwnerlessJobs()
 
         if let session = sessionStore.load() {
             self.api.restoreSession(session)
@@ -408,6 +462,7 @@ final class ScrobbleService: ObservableObject {
 
     func toggleScrobbling() {
         scrobblingEnabled.toggle()
+        defaults.set(scrobblingEnabled, forKey: Self.scrobblingEnabledKey)
         if scrobblingEnabled {
             scheduleRetryIfNeeded()
         } else {
@@ -423,24 +478,39 @@ final class ScrobbleService: ObservableObject {
         submitListens: Bool
     ) async {
         listenBrainzLastError = nil
+        let previousCredentials = listenBrainzCredentials
         let normalizedBaseURL = baseURL.absoluteString.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+        let newBaseURL = URL(string: normalizedBaseURL) ?? ListenBrainzSettings.default.baseURL
+        // Another token or server means another account until it is validated.
+        let newToken = token?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfBlank ?? previousCredentials?.token
+        let isNewAccount = previousCredentials != newToken.map { ListenBrainzCredentials(token: $0, baseURL: newBaseURL) }
         let settings = ListenBrainzSettings(
             isEnabled: isEnabled,
             submitNowPlaying: submitNowPlaying,
             submitListens: submitListens,
-            baseURL: URL(string: normalizedBaseURL) ?? ListenBrainzSettings.default.baseURL,
-            username: listenBrainzUsername
+            baseURL: newBaseURL,
+            username: isNewAccount ? nil : listenBrainzUsername
         )
 
+        let previouslySubmittable = submittableBackends
         do {
             try listenBrainz.update(settings: settings, token: token)
+            if token?.nilIfBlank != nil {
+                // The user entered a token on purpose, so give it a fresh try.
+                rejectedListenBrainzCredentials = nil
+            }
+            if isNewAccount {
+                clearListenBrainzAccountData(status: AppLocalization.string("Not loaded"))
+                // The pause belonged to the old server or account.
+                resetRetryBackoff(includingServerPauses: true)
+            }
             refreshListenBrainzState()
             refreshBackendName()
             if !isEnabled {
                 listenBrainzAuthenticated = false
                 listenBrainzStatus = AppLocalization.string("Configured but disabled")
             }
-            scheduleRetryIfNeeded()
+            updateRetrySchedule(previouslySubmittable: previouslySubmittable)
         } catch {
             handleListenBrainz(error: error)
         }
@@ -454,16 +524,25 @@ final class ScrobbleService: ObservableObject {
             return
         }
 
+        let previouslySubmittable = submittableBackends
+        let credentials = listenBrainzCredentials
         do {
             let validation = try await listenBrainz.validate()
+            guard credentials == listenBrainzCredentials else {
+                forgetListenBrainzUsername()
+                return
+            }
+            if validation.isValid, rejectedListenBrainzCredentials == credentials {
+                rejectedListenBrainzCredentials = nil
+            }
             listenBrainzAuthenticated = validation.isValid
-            listenBrainzUsername = validation.username
+            handleIdentified(username: validation.username, credentials: credentials)
             listenBrainzStatus = validation.isValid
                 ? AppLocalization.string("Session valid")
                 : validation.message
             refreshListenBrainzState()
             refreshBackendName()
-            scheduleRetryIfNeeded()
+            updateRetrySchedule(previouslySubmittable: previouslySubmittable)
             await refreshListenBrainzStats()
             await refreshListenBrainzArtistMap()
             await refreshListenBrainzArtistAffinity()
@@ -473,33 +552,49 @@ final class ScrobbleService: ObservableObject {
             await refreshListenBrainzPins()
             await refreshListenBrainzPlaylists()
         } catch {
+            if error as? ListenBrainzError == .invalidToken {
+                rejectedListenBrainzCredentials = credentials
+            }
             listenBrainzAuthenticated = false
             handleListenBrainz(error: error)
+            updateRetrySchedule(previouslySubmittable: previouslySubmittable)
         }
     }
 
-    func refreshListenBrainzStats(range: ListenBrainzStatsRange = .week) async {
+    func refreshListenBrainzStats(range: ListenBrainzStatsRange? = nil) async {
+        let range = range ?? selectedStatsRange
+        selectedStatsRange = range
+        let requestID = UUID()
+        statsRequestID = requestID
         refreshListenBrainzState()
         guard listenBrainzEnabled, let username = listenBrainzUsername?.nilIfBlank else {
             listenBrainzStats = nil
             listenBrainzStatsStatus = AppLocalization.string("Connect ListenBrainz to load charts")
             return
         }
+        let previousStatus = listenBrainzStatsStatus
         listenBrainzStatsStatus = AppLocalization.localizedStringWithFormat(
             AppLocalization.string("Loading %@ charts..."),
             range.title.lowercased()
         )
         do {
-            listenBrainzStats = try await listenBrainz.fetchStatsSnapshot(
+            let stats = try await listenBrainz.fetchStatsSnapshot(
                 username: username,
                 range: range,
                 count: 30
             )
+            guard statsRequestID == requestID else { return }
+            listenBrainzStats = stats
             listenBrainzStatsStatus = AppLocalization.localizedStringWithFormat(
                 AppLocalization.string("Loaded %@ charts"),
                 range.title.lowercased()
             )
         } catch {
+            guard statsRequestID == requestID else { return }
+            guard !isCancellation(error) else {
+                listenBrainzStatsStatus = previousStatus
+                return
+            }
             handleListenBrainz(error: error)
             listenBrainzStatsStatus = AppLocalization.string("Failed to load ListenBrainz charts")
         }
@@ -507,37 +602,49 @@ final class ScrobbleService: ObservableObject {
 
     func disconnectListenBrainz() {
         listenBrainz.clear()
-        listenBrainzAuthenticated = false
         listenBrainzLastError = nil
+        clearListenBrainzAccountData(status: AppLocalization.string("Not configured"))
+        listenBrainzFeedbackStatus = AppLocalization.string("Connect ListenBrainz to love tracks")
+        refreshListenBrainzState()
+        refreshBackendName()
+    }
+
+    /// Removes everything that was loaded for the account used until now.
+    private func clearListenBrainzAccountData(status: String) {
+        // Answers still on their way belong to the old account too.
+        statsRequestID = UUID()
+        artistMapRequestID = UUID()
+        artistAffinityRequestID = UUID()
+        listenBrainzAuthenticated = false
         listenBrainzStats = nil
-        listenBrainzStatsStatus = AppLocalization.string("Not configured")
+        listenBrainzStatsStatus = status
         listenBrainzArtistMap = []
-        listenBrainzArtistMapStatus = AppLocalization.string("Not configured")
+        listenBrainzArtistMapStatus = status
         listenBrainzArtistAffinityGraph = nil
-        listenBrainzArtistAffinityStatus = AppLocalization.string("Not configured")
+        listenBrainzArtistAffinityStatus = status
         listenBrainzFollowers = []
         listenBrainzFollowing = []
         listenBrainzSimilarUsers = []
         listenBrainzSocialListens = []
         listenBrainzCompatibility = nil
         listenBrainzCompatibilityTarget = nil
-        listenBrainzCompatibilityStatus = AppLocalization.string("Not configured")
-        listenBrainzSocialStatus = AppLocalization.string("Not configured")
+        listenBrainzCompatibilityStatus = status
+        listenBrainzSocialStatus = status
         listenBrainzRecommendations = []
-        listenBrainzRecommendationsStatus = AppLocalization.string("Not configured")
+        listenBrainzRecommendationsStatus = status
         listenBrainzRecommendationShareStatus = AppLocalization.string("Pick a recommendation to share")
         listenBrainzCurrentPin = nil
         listenBrainzPinnedHistory = []
         listenBrainzFollowingPins = []
-        listenBrainzPinsStatus = AppLocalization.string("Not configured")
+        listenBrainzPinsStatus = status
         listenBrainzPlaylists = []
         listenBrainzRecommendationPlaylists = []
-        listenBrainzPlaylistsStatus = AppLocalization.string("Not configured")
+        listenBrainzPlaylistsStatus = status
         listenBrainzCurrentTrackLoved = false
-        listenBrainzFeedbackStatus = AppLocalization.string("Connect ListenBrainz to love tracks")
         isUpdatingListenBrainzFeedback = false
-        refreshListenBrainzState()
-        refreshBackendName()
+        lovedSongs = []
+        latestScrobbles = []
+        scrobblesStatus = status
     }
 
     func refreshListenBrainzSocial() async {
@@ -551,27 +658,37 @@ final class ScrobbleService: ObservableObject {
             return
         }
 
+        let previousStatus = listenBrainzSocialStatus
         listenBrainzSocialStatus = AppLocalization.string("Loading followers, following, and similar users...")
         do {
             async let followers = listenBrainz.fetchFollowers(username: username)
             async let following = listenBrainz.fetchFollowing(username: username)
             async let similarUsers = listenBrainz.fetchSimilarUsers(username: username, count: 12)
-            listenBrainzFollowers = try await followers.sorted {
+            let loaded = try await (followers: followers, following: following, similarUsers: similarUsers)
+            guard isCurrentListenBrainzUser(username) else { return }
+            listenBrainzFollowers = loaded.followers.sorted {
                 $0.localizedCaseInsensitiveCompare($1) == .orderedAscending
             }
-            listenBrainzFollowing = try await following.sorted {
+            listenBrainzFollowing = loaded.following.sorted {
                 $0.localizedCaseInsensitiveCompare($1) == .orderedAscending
             }
-            listenBrainzSimilarUsers = try await similarUsers
+            listenBrainzSimilarUsers = loaded.similarUsers
             let neighbors = Array(Set(listenBrainzFollowing + listenBrainzFollowers)).sorted {
                 $0.localizedCaseInsensitiveCompare($1) == .orderedAscending
             }
-            listenBrainzSocialListens = try await listenBrainz.fetchSocialListenActivity(
+            let socialListens = try await listenBrainz.fetchSocialListenActivity(
                 usernames: neighbors,
                 countPerUser: 3
             )
+            guard isCurrentListenBrainzUser(username) else { return }
+            listenBrainzSocialListens = socialListens
             listenBrainzSocialStatus = AppLocalization.string("Loaded \(listenBrainzFollowers.count) followers, \(listenBrainzFollowing.count) following, \(listenBrainzSimilarUsers.count) similar users, and \(listenBrainzSocialListens.count) neighbor listens")
         } catch {
+            guard isCurrentListenBrainzUser(username) else { return }
+            guard !isCancellation(error) else {
+                listenBrainzSocialStatus = previousStatus
+                return
+            }
             handleListenBrainz(error: error)
             listenBrainzSocialStatus = AppLocalization.string("Failed to load ListenBrainz social graph")
         }
@@ -600,21 +717,36 @@ final class ScrobbleService: ObservableObject {
         }
 
         listenBrainzCompatibilityTarget = resolvedTarget
+        let previousStatus = listenBrainzCompatibilityStatus
         listenBrainzCompatibilityStatus = AppLocalization.string("Comparing \(sourceUser) and \(resolvedTarget)...")
         do {
-            listenBrainzCompatibility = try await listenBrainz.fetchCompatibility(
+            let compatibility = try await listenBrainz.fetchCompatibility(
                 sourceUsername: sourceUser,
                 targetUsername: resolvedTarget
             )
+            guard isCurrentListenBrainzUser(sourceUser),
+                  listenBrainzCompatibilityTarget == resolvedTarget else { return }
+            listenBrainzCompatibility = compatibility
             listenBrainzCompatibilityStatus = AppLocalization.string("Loaded compatibility with \(resolvedTarget)")
         } catch {
+            guard isCurrentListenBrainzUser(sourceUser), listenBrainzCompatibilityTarget == resolvedTarget else { return }
+            guard !isCancellation(error) else {
+                listenBrainzCompatibilityStatus = previousStatus
+                return
+            }
             handleListenBrainz(error: error)
             listenBrainzCompatibility = nil
             listenBrainzCompatibilityStatus = AppLocalization.string("Failed to load compatibility")
         }
     }
 
-    func refreshListenBrainzArtistMap(range: ListenBrainzStatsRange = .week) async {
+    func refreshListenBrainzArtistMap(range: ListenBrainzStatsRange? = nil) async {
+        // The charts load one after another, starting with the stats. If another
+        // range was chosen in the meantime, the rest of the old round is void.
+        guard range == nil || range == selectedStatsRange else { return }
+        let range = selectedStatsRange
+        let requestID = UUID()
+        artistMapRequestID = requestID
         refreshListenBrainzState()
         guard listenBrainzEnabled, let username = listenBrainzUsername?.nilIfBlank else {
             listenBrainzArtistMap = []
@@ -622,19 +754,33 @@ final class ScrobbleService: ObservableObject {
             return
         }
 
+        let previousStatus = listenBrainzArtistMapStatus
         listenBrainzArtistMapStatus = AppLocalization.string("Loading artist origins...")
         do {
-            listenBrainzArtistMap = try await listenBrainz.fetchArtistMap(username: username, range: range)
+            let artistMap = try await listenBrainz.fetchArtistMap(username: username, range: range)
+            guard artistMapRequestID == requestID else { return }
+            listenBrainzArtistMap = artistMap
             listenBrainzArtistMapStatus = listenBrainzArtistMap.isEmpty
                 ? AppLocalization.string("No artist origin data available")
                 : AppLocalization.string("Loaded \(listenBrainzArtistMap.count) countries")
         } catch {
+            guard artistMapRequestID == requestID else { return }
+            guard !isCancellation(error) else {
+                listenBrainzArtistMapStatus = previousStatus
+                return
+            }
             handleListenBrainz(error: error)
             listenBrainzArtistMapStatus = AppLocalization.string("Failed to load artist origins")
         }
     }
 
-    func refreshListenBrainzArtistAffinity(range: ListenBrainzStatsRange = .week) async {
+    func refreshListenBrainzArtistAffinity(range: ListenBrainzStatsRange? = nil) async {
+        // The charts load one after another, starting with the stats. If another
+        // range was chosen in the meantime, the rest of the old round is void.
+        guard range == nil || range == selectedStatsRange else { return }
+        let range = selectedStatsRange
+        let requestID = UUID()
+        artistAffinityRequestID = requestID
         refreshListenBrainzState()
         guard listenBrainzEnabled, let username = listenBrainzUsername?.nilIfBlank else {
             listenBrainzArtistAffinityGraph = nil
@@ -642,6 +788,7 @@ final class ScrobbleService: ObservableObject {
             return
         }
 
+        let previousStatus = listenBrainzArtistAffinityStatus
         listenBrainzArtistAffinityStatus = AppLocalization.string("Loading artist affinity...")
         do {
             let topArtists: [ListenBrainzArtistStat]
@@ -649,6 +796,7 @@ final class ScrobbleService: ObservableObject {
                 topArtists = snapshot.topArtists
             } else {
                 topArtists = try await listenBrainz.fetchTopArtists(username: username, range: range, count: 6)
+                guard artistAffinityRequestID == requestID else { return }
             }
 
             let seeds = Array(topArtists.filter { ($0.mbid?.isEmpty == false) }.prefix(4))
@@ -666,6 +814,7 @@ final class ScrobbleService: ObservableObject {
                     maxSimilarArtists: 8,
                     maxRecordingsPerArtist: 3
                 )
+                guard artistAffinityRequestID == requestID else { return }
                 neighborLists.append((seed, neighbors))
             }
 
@@ -744,6 +893,11 @@ final class ScrobbleService: ObservableObject {
                 ? AppLocalization.string("No artist affinity edges available yet")
                 : AppLocalization.string("Loaded \(filteredEdges.count) affinity connections")
         } catch {
+            guard artistAffinityRequestID == requestID else { return }
+            guard !isCancellation(error) else {
+                listenBrainzArtistAffinityStatus = previousStatus
+                return
+            }
             handleListenBrainz(error: error)
             listenBrainzArtistAffinityGraph = nil
             listenBrainzArtistAffinityStatus = AppLocalization.string("Failed to load artist affinity")
@@ -758,14 +912,22 @@ final class ScrobbleService: ObservableObject {
             return
         }
 
+        let previousStatus = listenBrainzRecommendationsStatus
         listenBrainzRecommendationsStatus = AppLocalization.string("Loading recommendations...")
         do {
-            listenBrainzRecommendations = try await listenBrainz.fetchRecommendedRecordings(
+            let recommendations = try await listenBrainz.fetchRecommendedRecordings(
                 username: username,
                 count: 24
             )
+            guard isCurrentListenBrainzUser(username) else { return }
+            listenBrainzRecommendations = recommendations
             listenBrainzRecommendationsStatus = AppLocalization.string("Loaded \(listenBrainzRecommendations.count) recommendations")
         } catch {
+            guard isCurrentListenBrainzUser(username) else { return }
+            guard !isCancellation(error) else {
+                listenBrainzRecommendationsStatus = previousStatus
+                return
+            }
             handleListenBrainz(error: error)
             listenBrainzRecommendationsStatus = AppLocalization.string("Failed to load recommendations")
         }
@@ -781,28 +943,50 @@ final class ScrobbleService: ObservableObject {
             return
         }
 
+        let previousStatus = listenBrainzPinsStatus
         listenBrainzPinsStatus = AppLocalization.string("Loading pins...")
         var failures: [String] = []
 
         do {
-            listenBrainzCurrentPin = try await listenBrainz.fetchCurrentPin(username: username)
+            let loaded = try await listenBrainz.fetchCurrentPin(username: username)
+            guard isCurrentListenBrainzUser(username) else { return }
+            listenBrainzCurrentPin = loaded
         } catch {
+            guard isCurrentListenBrainzUser(username) else { return }
+            guard !isCancellation(error) else {
+                listenBrainzPinsStatus = previousStatus
+                return
+            }
             handleListenBrainz(error: error)
             listenBrainzCurrentPin = nil
             failures.append(AppLocalization.string("current pin"))
         }
 
         do {
-            listenBrainzPinnedHistory = try await listenBrainz.fetchPins(username: username, count: 12)
+            let loaded = try await listenBrainz.fetchPins(username: username, count: 12)
+            guard isCurrentListenBrainzUser(username) else { return }
+            listenBrainzPinnedHistory = loaded
         } catch {
+            guard isCurrentListenBrainzUser(username) else { return }
+            guard !isCancellation(error) else {
+                listenBrainzPinsStatus = previousStatus
+                return
+            }
             handleListenBrainz(error: error)
             listenBrainzPinnedHistory = []
             failures.append(AppLocalization.string("pin history"))
         }
 
         do {
-            listenBrainzFollowingPins = try await listenBrainz.fetchFollowingPins(username: username, count: 12)
+            let loaded = try await listenBrainz.fetchFollowingPins(username: username, count: 12)
+            guard isCurrentListenBrainzUser(username) else { return }
+            listenBrainzFollowingPins = loaded
         } catch {
+            guard isCurrentListenBrainzUser(username) else { return }
+            guard !isCancellation(error) else {
+                listenBrainzPinsStatus = previousStatus
+                return
+            }
             handleListenBrainz(error: error)
             listenBrainzFollowingPins = []
             failures.append(AppLocalization.string("following pins"))
@@ -824,14 +1008,22 @@ final class ScrobbleService: ObservableObject {
             return
         }
 
+        let previousStatus = listenBrainzPlaylistsStatus
         listenBrainzPlaylistsStatus = AppLocalization.string("Loading playlists...")
         do {
             async let own = listenBrainz.fetchPlaylists(username: username, count: 16)
             async let recommended = listenBrainz.fetchRecommendationPlaylists(username: username, count: 16)
-            listenBrainzPlaylists = try await own
-            listenBrainzRecommendationPlaylists = try await recommended
+            let loaded = try await (own: own, recommended: recommended)
+            guard isCurrentListenBrainzUser(username) else { return }
+            listenBrainzPlaylists = loaded.own
+            listenBrainzRecommendationPlaylists = loaded.recommended
             listenBrainzPlaylistsStatus = AppLocalization.string("Loaded \(listenBrainzPlaylists.count) playlists")
         } catch {
+            guard isCurrentListenBrainzUser(username) else { return }
+            guard !isCancellation(error) else {
+                listenBrainzPlaylistsStatus = previousStatus
+                return
+            }
             handleListenBrainz(error: error)
             listenBrainzPlaylistsStatus = AppLocalization.string("Failed to load playlists")
         }
@@ -1082,7 +1274,12 @@ final class ScrobbleService: ObservableObject {
         scrobblesStatus = AppLocalization.string("Deleting \(displayTitle)...")
         do {
             try await listenBrainz.deleteListen(listenedAt: listenedAt, recordingMsid: recordingMsid)
-            latestScrobbles.removeAll { $0.id == scrobble.id }
+            latestScrobbles.removeAll {
+                $0.id == scrobble.id || ($0.playedAt == listenedAt && $0.recordingMsid == recordingMsid)
+            }
+            listenBrainzStats = listenBrainzStats?.removingRecentListen {
+                $0.listenedAt == listenedAt && $0.recordingMSID == recordingMsid
+            }
             scrobblesStatus = AppLocalization.string("Queued deletion for \(displayTitle)")
             return true
         } catch {
@@ -1110,7 +1307,12 @@ final class ScrobbleService: ObservableObject {
         listenBrainzFeedbackStatus = shouldLove
             ? AppLocalization.string("Loving \(track.title)...")
             : AppLocalization.string("Removing love for \(track.title)...")
-        defer { isUpdatingListenBrainzFeedback = false }
+        // If the track changes meanwhile, the state on screen belongs to the
+        // new one, which starts with its own.
+        func isCurrent() -> Bool { currentTrack?.id == track.id }
+        defer {
+            if isCurrent() { isUpdatingListenBrainzFeedback = false }
+        }
 
         do {
             let identity = try await listenBrainzFeedbackIdentity(for: track)
@@ -1128,12 +1330,15 @@ final class ScrobbleService: ObservableObject {
                     try await listenBrainz.unloveRecording(recordingMsid: msid)
                 }
             }
+            rememberLove(title: track.title, artist: track.artist, loved: shouldLove)
+            guard isCurrent() else { return }
             listenBrainzCurrentTrackLoved = shouldLove
             listenBrainzFeedbackStatus = shouldLove
                 ? AppLocalization.string("Loved \(track.title)")
                 : AppLocalization.string("Removed love for \(track.title)")
         } catch {
             handleListenBrainz(error: error)
+            guard isCurrent() else { return }
             listenBrainzFeedbackStatus = shouldLove
                 ? AppLocalization.string("Could not love \(track.title)")
                 : AppLocalization.string("Could not remove love for \(track.title)")
@@ -1167,6 +1372,7 @@ final class ScrobbleService: ObservableObject {
             return
         }
 
+        let previouslySubmittable = submittableBackends
         do {
             let session = try await api.authenticate(username: username, password: password)
             sessionStore.save(session)
@@ -1177,7 +1383,7 @@ final class ScrobbleService: ObservableObject {
             separationByUser = [:]
             separationStatus = AppLocalization.string("Not calculated")
             socialGraph = nil
-            scheduleRetryIfNeeded()
+            updateRetrySchedule(previouslySubmittable: previouslySubmittable)
             await validateSessionOnStartup()
             await refreshProfileData()
             await refreshScrobblesData()
@@ -1264,6 +1470,7 @@ final class ScrobbleService: ObservableObject {
         }) else {
             return
         }
+        let previouslySubmittable = submittableBackends
         sessionStore.setActive(username: targetSession.name)
         api.restoreSession(targetSession)
         storedAccounts = sessionStore.allSessions()
@@ -1274,7 +1481,7 @@ final class ScrobbleService: ObservableObject {
         separationByUser = [:]
         separationStatus = AppLocalization.string("Not calculated")
         socialGraph = nil
-        scheduleRetryIfNeeded()
+        updateRetrySchedule(previouslySubmittable: previouslySubmittable)
         await validateSessionOnStartup()
         await refreshProfileData()
         await refreshScrobblesData()
@@ -1566,16 +1773,8 @@ final class ScrobbleService: ObservableObject {
         }
         queuedSubmissionJobs = queuedSubmissionJobs.map { queuedJob in
             guard queuedJob.track.fingerprint == fingerprint else { return queuedJob }
-            return ScrobbleSubmissionJob(
-                id: queuedJob.id,
-                backend: queuedJob.backend,
-                track: queuedJob.track.replacingArtworkResolution(resolution),
-                createdAt: queuedJob.createdAt,
-                attempts: queuedJob.attempts,
-                lastError: queuedJob.lastError
-            )
+            return queuedJob.replacingTrack(queuedJob.track.replacingArtworkResolution(resolution))
         }
-        queuedScrobbles = uniqueQueuedTracks(from: queuedSubmissionJobs)
         persistQueue()
         return resolution
     }
@@ -1746,6 +1945,9 @@ final class ScrobbleService: ObservableObject {
     }
 
     func inspect(scrobble: CompatibilityRecentScrobble) async {
+        let id = UUID()
+        inspectionID = id
+        func isCurrent() -> Bool { inspectionID == id }
         inspectStatus = AppLocalization.string("Loading detail...")
         lastAPIError = nil
         lastRecoveryHint = nil
@@ -1762,27 +1964,30 @@ final class ScrobbleService: ObservableObject {
         let isAlbumInspection = scrobble.id.hasPrefix("deep-album-")
 
         do {
-            inspectedOpenEntityDetails = try await musicBrainz.lookup(
+            let details = try await musicBrainz.lookup(
                 track: (!isArtistOnlyInspection && !isAlbumInspection) ? scrobble.track : nil,
                 artist: scrobble.artist,
                 release: isAlbumInspection ? (scrobble.album ?? scrobble.track) : scrobble.album
             )
-            if let inspectedOpenEntityDetails {
-                inspectedOpenEnrichment = await loadOpenEnrichment(
-                    details: inspectedOpenEntityDetails,
-                    track: (!isArtistOnlyInspection && !isAlbumInspection) ? scrobble.track : nil,
-                    artist: scrobble.artist,
-                    release: isAlbumInspection ? (scrobble.album ?? scrobble.track) : scrobble.album
-                )
-                inspectedArtistDetails = openArtistDetails(
-                    fallback: openArtistFallback(from: inspectedOpenEntityDetails, enrichment: inspectedOpenEnrichment),
-                    originalArtist: scrobble.artist
-                )
-            }
+            guard isCurrent() else { return }
+            inspectedOpenEntityDetails = details
+            let enrichment = await loadOpenEnrichment(
+                details: details,
+                track: (!isArtistOnlyInspection && !isAlbumInspection) ? scrobble.track : nil,
+                artist: scrobble.artist,
+                release: isAlbumInspection ? (scrobble.album ?? scrobble.track) : scrobble.album
+            )
+            guard isCurrent() else { return }
+            inspectedOpenEnrichment = enrichment
+            inspectedArtistDetails = openArtistDetails(
+                fallback: openArtistFallback(from: details, enrichment: enrichment),
+                originalArtist: scrobble.artist
+            )
             loadedAnything = true
         } catch is CancellationError {
             return
         } catch {
+            guard isCurrent() else { return }
             degraded = true
             lastAPIError = error.localizedDescription
         }
@@ -1798,13 +2003,16 @@ final class ScrobbleService: ObservableObject {
 
         if !isArtistOnlyInspection && !isAlbumInspection {
             do {
-                inspectedTrackDetails = try await fetchWithRetry {
+                let result = try await fetchWithRetry {
                     try await self.api.fetchTrackDetails(artist: scrobble.artist, track: scrobble.track)
                 }
+                guard isCurrent() else { return }
+                inspectedTrackDetails = result
                 loadedAnything = true
             } catch is CancellationError {
                 return
             } catch {
+                guard isCurrent() else { return }
                 inspectedTrackDetails = CompatibilityTrackDetails(
                     name: scrobble.track,
                     artist: scrobble.artist,
@@ -1823,13 +2031,16 @@ final class ScrobbleService: ObservableObject {
             }
 
             do {
-                inspectedSimilarTracks = try await fetchWithRetry {
+                let result = try await fetchWithRetry {
                     try await self.api.fetchSimilarTracks(artist: scrobble.artist, track: scrobble.track, limit: 8)
                 }
+                guard isCurrent() else { return }
+                inspectedSimilarTracks = result
                 loadedAnything = true
             } catch is CancellationError {
                 return
             } catch {
+                guard isCurrent() else { return }
                 inspectedSimilarTracks = []
                 degraded = true
                 handle(error: error)
@@ -1838,17 +2049,20 @@ final class ScrobbleService: ObservableObject {
 
         if isAlbumInspection {
             do {
-                inspectedSimilarAlbums = try await fetchWithRetry {
+                let result = try await fetchWithRetry {
                     try await self.api.fetchSimilarAlbums(
                         artist: scrobble.artist,
                         album: scrobble.album ?? scrobble.track,
                         limit: 8
                     )
                 }
+                guard isCurrent() else { return }
+                inspectedSimilarAlbums = result
                 loadedAnything = true
             } catch is CancellationError {
                 return
             } catch {
+                guard isCurrent() else { return }
                 inspectedSimilarAlbums = []
                 degraded = true
                 handle(error: error)
@@ -1859,6 +2073,7 @@ final class ScrobbleService: ObservableObject {
             let compatibilityArtistDetails = try await fetchWithRetry {
                 try await self.api.fetchArtistDetails(artist: scrobble.artist)
             }
+            guard isCurrent() else { return }
             if let openDetails = inspectedArtistDetails {
                 inspectedArtistDetails = mergeArtistDetails(
                     preferredOpenDetails: openDetails,
@@ -1871,6 +2086,7 @@ final class ScrobbleService: ObservableObject {
         } catch is CancellationError {
             return
         } catch {
+            guard isCurrent() else { return }
             inspectedArtistDetails = inspectedArtistDetails ?? CompatibilityArtistDetails(
                     name: scrobble.artist,
                     imageURL: nil,
@@ -1931,9 +2147,11 @@ final class ScrobbleService: ObservableObject {
     }
 
     func clearInspection() {
+        inspectionID = UUID()
         inspectedTrackDetails = nil
         inspectedArtistDetails = nil
         inspectedOpenEntityDetails = nil
+        inspectedOpenEnrichment = nil
         inspectedSimilarTracks = []
         inspectedSimilarAlbums = []
         inspectStatus = AppLocalization.string("Select a listen to inspect")
@@ -2038,8 +2256,12 @@ final class ScrobbleService: ObservableObject {
                 }
             }
 
+            rememberLove(title: title, artist: artist, loved: shouldLove)
             if let sourceScrobbleID {
                 updateLovedState(for: sourceScrobbleID, loved: shouldLove)
+            }
+            if let currentTrack, songKey(title: currentTrack.title, artist: currentTrack.artist) == songKey(title: title, artist: artist) {
+                listenBrainzCurrentTrackLoved = shouldLove
             }
             listenBrainzFeedbackStatus = shouldLove
                 ? AppLocalization.string("Loved \(displayTitle)")
@@ -2079,24 +2301,29 @@ final class ScrobbleService: ObservableObject {
 
     private func updateLovedState(for id: String, loved: Bool) {
         guard let index = latestScrobbles.firstIndex(where: { $0.id == id }) else { return }
-        let item = latestScrobbles[index]
-        latestScrobbles[index] = CompatibilityRecentScrobble(
-            id: item.id,
-            track: item.track,
-            artist: item.artist,
-            album: item.album,
-            imageURL: item.imageURL,
-            url: item.url,
-            loved: loved,
-            playedAt: item.playedAt,
-            nowPlaying: item.nowPlaying,
-            recordingMbid: item.recordingMbid,
-            recordingMsid: item.recordingMsid
-        )
+        latestScrobbles[index] = latestScrobbles[index].withLoved(loved)
+    }
+
+    private func songKey(title: String, artist: String) -> String {
+        "\(normalizedName(artist))|\(normalizedName(title))"
+    }
+
+    private func rememberLove(title: String, artist: String, loved: Bool) {
+        let key = songKey(title: title, artist: artist)
+        if loved {
+            lovedSongs.insert(key)
+        } else {
+            lovedSongs.remove(key)
+        }
+        latestScrobbles = latestScrobbles.map {
+            songKey(title: $0.track, artist: $0.artist) == key ? $0.withLoved(loved) : $0
+        }
     }
 
     func submitQueued() async {
-        guard scrobblingEnabled, hasSubmissionBackend else {
+        // Jobs whose backend is switched off, signed out or has a rejected
+        // token are held in the queue. On their own they are no reason to run.
+        guard scrobblingEnabled, !submittableBackends.isEmpty else {
             cancelRetrySchedule()
             return
         }
@@ -2104,80 +2331,137 @@ final class ScrobbleService: ObservableObject {
         // already running. Overlapping passes would submit the same jobs twice;
         // the running pass reschedules itself if anything is left.
         guard !isSubmittingQueue else { return }
-        isSubmittingQueue = true
-        defer { isSubmittingQueue = false }
         cancelRetrySchedule()
+        // The timer may fire a moment early.
+        let deadline = retryClock().addingTimeInterval(0.5)
+        servicePauses = servicePauses.filter { $0.value.until > deadline }
+        let dueJobs = jobsDue(by: deadline)
+        guard !dueJobs.isEmpty else {
+            scheduleRetryIfNeeded()
+            return
+        }
+        isSubmittingQueue = true
         queueSubmitAttempts += 1
         lastAPIError = nil
-        listenBrainzLastError = nil
-        var pending = queuedSubmissionJobs
-        let submittedJobIDs = Set(pending.map(\.id))
-        var retryableFailures: [ScrobbleSubmissionJob] = []
-        var shouldRetry = false
-        var shouldStop = false
+        if !isListenBrainzTokenRejected {
+            listenBrainzLastError = nil
+        }
 
-        while !pending.isEmpty, !shouldStop {
-            var job = pending.removeFirst()
+        if dueJobs.contains(where: { $0.backend == .listenBrainz }), !isListenBrainzAccountIdentified {
+            await identifyListenBrainzAccount()
+        }
+
+        for dueJob in dueJobs {
+            // Checked per job: a failure earlier in this pass can take the
+            // backend out of action for the jobs that follow, and the user can
+            // remove jobs or switch submissions off while a request is running.
+            guard scrobblingEnabled else { break }
+            guard let job = queuedSubmissionJobs.first(where: { $0.id == dueJob.id }),
+                  canSubmit(to: job.backend), servicePauses[job.backend] == nil else { continue }
+            if job.backend == .listenBrainz {
+                guard isListenBrainzAccountIdentified, !belongsToAnotherUser(job) else { continue }
+            }
+            let credentials = listenBrainzCredentials
             do {
                 switch job.backend {
                 case .compatibility:
-                    guard isAuthenticated else {
-                        continue
-                    }
                     try await api.scrobble(job.track)
                 case .listenBrainz:
-                    guard listenBrainz.isReadyForListenSubmission else {
-                        continue
-                    }
-                    try await listenBrainz.submitListen(job.track)
+                    try await listenBrainz.submitListenReportingFailure(job.track)
                     listenBrainzStatus = AppLocalization.string("Submitted listen")
                 }
-                recentScrobbles[job.track.fingerprint] = .now
+                handleSubmitted(job)
             } catch {
-                queueSubmitFailures += 1
-                job.attempts += 1
-                job.lastError = error.localizedDescription
-
-                if error is ListenBrainzError {
-                    handleListenBrainz(error: error)
-                } else {
-                    handle(error: error)
+                // A cancelled request is not an attempt: the next pass sends it.
+                guard !isCancellation(error) else { break }
+                if (error as? ListenBrainzRequestFailure)?.error == .invalidToken {
+                    rejectedListenBrainzCredentials = credentials
                 }
-
-                if isRetryableSubmissionError(error) {
-                    shouldRetry = true
-                    retryableFailures.append(job)
-                    continue
-                }
-
-                // Drop permanently-failing submissions so the queue can keep moving.
-                if let apiError = error as? CompatibilityAPIError {
-                    switch apiError {
-                    case .missingSession, .invalidSession, .invalidCredentials:
-                        signOut()
-                        shouldRetry = false
-                        shouldStop = true
-                    default:
-                        break
-                    }
-                }
+                handleSubmissionFailure(of: job, error: error)
             }
         }
 
-        pending.append(contentsOf: retryableFailures)
-        // Tracks that finished playing while this pass awaited the network were
-        // appended to the live queue; keep them instead of overwriting them.
-        let queuedDuringSubmission = queuedSubmissionJobs.filter { !submittedJobIDs.contains($0.id) }
-        pending.append(contentsOf: queuedDuringSubmission)
-        queuedSubmissionJobs = pending
-        queuedScrobbles = uniqueQueuedTracks(from: pending)
-        if queuedSubmissionJobs.isEmpty {
-            lastSubmittedAt = .now
+        isSubmittingQueue = false
+        if submittableBackends.isEmpty {
             resetRetryBackoff()
-        } else if shouldRetry || !queuedDuringSubmission.isEmpty {
+        } else {
             scheduleRetryIfNeeded()
         }
+    }
+
+    /// New listens go first, so one that keeps making the service fail cannot
+    /// stand in their way.
+    private func jobsDue(by deadline: Date) -> [ScrobbleSubmissionJob] {
+        let dueJobs = submittableJobs.filter { nextAttemptDate(for: $0) <= deadline }
+        return dueJobs.filter { $0.attempts == 0 } + dueJobs.filter { $0.attempts > 0 }
+    }
+
+    // Both edit and save the live queue job by job: tracks that finished
+    // playing, or a queue the user cleared, while the request was running must
+    // not be undone, and quitting halfway must not send a listen again.
+
+    private func handleSubmitted(_ job: ScrobbleSubmissionJob) {
+        recentScrobbles[job.track.fingerprint] = .now
+        lastSubmittedAt = .now
+        // The service works, so jobs that failed because of it can go now.
+        retryHolds = retryHolds.filter { !$0.value.isServiceWide && $0.key != job.id }
+        retryDelaySeconds = initialRetryDelaySeconds
+        queuedSubmissionJobs.removeAll { $0.id == job.id }
         persistQueue()
+    }
+
+    private func handleSubmissionFailure(of job: ScrobbleSubmissionJob, error: Error) {
+        queueSubmitFailures += 1
+        if let failure = error as? ListenBrainzRequestFailure {
+            handleListenBrainz(error: failure.error)
+        } else {
+            handle(error: error)
+        }
+
+        let attempts = job.attempts + 1
+        let failure = submissionFailure(for: error)
+        switch failure {
+        case let .serviceUnavailable(retryAfter):
+            holdRetry(of: job.id, attempts: attempts, isServiceWide: true)
+            pauseSubmissions(to: job.backend, retryAfter: retryAfter)
+        case .listenFailed:
+            holdRetry(of: job.id, attempts: attempts, isServiceWide: false)
+        case .needsAuthentication:
+            // Keep the job until the user signs in again. Signing out
+            // holds the remaining jobs for the same backend.
+            if job.backend == .compatibility {
+                signOut()
+            }
+        case .rejected:
+            break
+        }
+
+        guard let index = queuedSubmissionJobs.firstIndex(where: { $0.id == job.id }) else { return }
+        queuedSubmissionJobs[index].attempts = attempts
+        queuedSubmissionJobs[index].lastError = error.localizedDescription
+        if case .rejected = failure {
+            queuedSubmissionJobs[index].rejectedAt = .now
+        }
+        persistQueue()
+    }
+
+    private func holdRetry(of jobID: UUID, attempts: Int, isServiceWide: Bool) {
+        // 2^13 already exceeds the maximum.
+        let delay = min(1 << min(attempts, 13), maximumRetryDelaySeconds)
+        retryHolds[jobID] = RetryHold(
+            until: retryClock().addingTimeInterval(Double(delay) * retryJitter()),
+            isServiceWide: isServiceWide
+        )
+    }
+
+    private func pauseSubmissions(to backend: ScrobbleBackend, retryAfter: TimeInterval?) {
+        let requested = retryAfter.flatMap { $0.isFinite && $0 > 0 ? min($0, 24 * 60 * 60) : nil }
+        let delay = max(requested ?? 0, Double(retryDelaySeconds) * retryJitter())
+        servicePauses[backend] = ServicePause(
+            until: retryClock().addingTimeInterval(delay),
+            isRequiredByServer: requested != nil
+        )
+        retryDelaySeconds = min(retryDelaySeconds * 2, maximumRetryDelaySeconds)
     }
 
     func queueCurrentTrack() {
@@ -2185,8 +2469,67 @@ final class ScrobbleService: ObservableObject {
         queueIfEligible(currentTrack)
     }
 
+    /// The user asked for everything to be tried again, so this includes the
+    /// listens a service refused.
     func retryQueueNow() async {
-        guard scrobblingEnabled, hasSubmissionBackend else { return }
+        guard scrobblingEnabled else { return }
+        if queuedSubmissionJobs.contains(where: \.isRejected) {
+            for index in queuedSubmissionJobs.indices {
+                queuedSubmissionJobs[index].rejectedAt = nil
+            }
+            persistQueue()
+        }
+        resetRetryBackoff(includingServerPauses: true)
+        await submitQueued()
+    }
+
+    func retryJob(id: UUID) async {
+        guard scrobblingEnabled, let index = queuedSubmissionJobs.firstIndex(where: { $0.id == id }) else { return }
+        queuedSubmissionJobs[index].rejectedAt = nil
+        persistQueue()
+        retryHolds[id] = nil
+        endServicePauses()
+        await submitQueued()
+    }
+
+    func removeJob(id: UUID) {
+        queuedSubmissionJobs.removeAll { $0.id == id }
+        retryHolds[id] = nil
+        persistQueue()
+        if submittableBackends.isEmpty {
+            resetRetryBackoff()
+        }
+    }
+
+    /// Whether a job was queued for the old compatibility service and has no
+    /// session to be sent with. Nothing will happen to it without the user.
+    func isWaitingForCompatibilityService(_ job: ScrobbleSubmissionJob) -> Bool {
+        job.backend == .compatibility && !canSubmit(to: .compatibility)
+    }
+
+    /// Redirects a listen queued for the compatibility service. Only on request:
+    /// the user may already have it in ListenBrainz from another source.
+    func sendJobToListenBrainz(id: UUID) {
+        guard let index = queuedSubmissionJobs.firstIndex(where: { $0.id == id }),
+              queuedSubmissionJobs[index].backend == .compatibility else { return }
+        let job = queuedSubmissionJobs[index]
+        let redirected = ScrobbleSubmissionJob(
+            backend: .listenBrainz,
+            track: job.track,
+            createdAt: job.createdAt,
+            owner: listenBrainzUsername?.nilIfBlank
+        )
+        if queuedSubmissionJobs.contains(where: { $0.fingerprint == redirected.fingerprint }) {
+            queuedSubmissionJobs.remove(at: index)
+        } else {
+            queuedSubmissionJobs[index] = redirected
+        }
+        persistQueue()
+        scheduleRetryIfNeeded()
+    }
+
+    private func retryAfterInterruption() async {
+        guard scrobblingEnabled else { return }
         resetRetryBackoff()
         await submitQueued()
     }
@@ -2197,7 +2540,7 @@ final class ScrobbleService: ObservableObject {
         guard !queuedSubmissionJobs.isEmpty else { return }
         guard connectivityRetryTask == nil else { return }
         connectivityRetryTask = Task { [weak self] in
-            await self?.retryQueueNow()
+            await self?.retryAfterInterruption()
             self?.connectivityRetryTask = nil
         }
     }
@@ -2213,45 +2556,82 @@ final class ScrobbleService: ObservableObject {
                 try? await Task.sleep(nanoseconds: delay)
             }
             guard !Task.isCancelled else { return }
-            await self?.retryQueueNow()
+            await self?.retryAfterInterruption()
         }
     }
 
     func clearQueue() {
         queuedSubmissionJobs.removeAll()
-        queuedScrobbles.removeAll()
         resetRetryBackoff()
         persistQueue()
     }
 
     private func handlePlayerEvent(_ event: PlayerEvent) {
         playerEventCount += 1
+        if monitorStatus != monitor.statusDescription {
+            // A player can turn out to deny Automation access at any event.
+            monitorStatus = monitor.statusDescription
+        }
         switch event {
         case let .trackStarted(track):
-            handleTrackStarted(track)
-        case .paused:
+            handleTrackStarted(track, position: nil)
+        case let .playing(track, position):
+            handleTrackStarted(track, position: position)
+        case let .paused(sourceApp):
+            guard concernsCurrentTrack(sourceApp) else { return }
             handlePaused()
         case .resumed:
             handleResumed()
-        case .stopped:
+        case let .stopped(sourceApp):
+            guard concernsCurrentTrack(sourceApp) else { return }
             handleStopped()
         }
     }
 
-    private func handleTrackStarted(_ track: Track) {
+    /// Pausing or quitting one player says nothing about a track in another.
+    private func concernsCurrentTrack(_ sourceApp: String?) -> Bool {
+        guard let sourceApp, let currentApp = currentTrack?.sourceApp else { return true }
+        return canonicalPlayerName(sourceApp) == canonicalPlayerName(currentApp)
+    }
+
+    private func handleTrackStarted(_ track: Track, position: TimeInterval?) {
+        // Players send the same "Playing" notification for a new track, a resume
+        // and a replay, so only the playback state here can tell them apart.
+        if let currentTrack,
+           isSamePlayback(currentTrack, track) || isRenamed(currentTrack, track, position: position),
+           !hasPlayedThrough(currentTrack), !isBackAtTheBeginning(position) {
+            if playbackState == "Paused" {
+                handleResumed()
+                return
+            }
+            if playbackState == "Playing" {
+                // Music reports "Playing" right before "Paused" when the user
+                // pauses, and both players repeat it, for example after a jump.
+                return
+            }
+        }
+
         finalizeCurrentTrackIfNeeded()
 
+        if !(currentTrack.map { isSamePlayback($0, track) } ?? false) {
+            // Until the new lookup ends, a love must not go to the previous song.
+            currentTrackDetails = nil
+            currentArtistDetails = nil
+            currentOpenEntityDetails = nil
+            currentOpenEnrichment = nil
+        }
         currentTrack = track
         currentTrackArtworkResolution = track.artworkResolution
-        currentTrackStart = .now
+        currentTrackStart = playbackClock()
         accumulatedPlayTime = min(
             max(0, Date().timeIntervalSince(track.startedAt)),
             max(0, track.duration)
         )
+        wasCurrentTrackDetectedMidway = accumulatedPlayTime > 5
         hasQueuedCurrentTrack = false
         hasSentNowPlayingForCurrentTrack = false
         currentListenBrainzRecordingMSID = nil
-        listenBrainzCurrentTrackLoved = false
+        listenBrainzCurrentTrackLoved = lovedSongs.contains(songKey(title: track.title, artist: track.artist))
         listenBrainzFeedbackStatus = listenBrainzEnabled
             ? AppLocalization.string("Ready to love \(track.title)")
             : AppLocalization.string("Connect ListenBrainz to love tracks")
@@ -2285,10 +2665,54 @@ final class ScrobbleService: ObservableObject {
     private func handleResumed() {
         guard playbackState == "Paused", currentTrack != nil else { return }
         playbackState = "Playing"
-        currentTrackStart = .now
+        currentTrackStart = playbackClock()
         scheduleThresholdCheck()
         scheduleNowPlayingIfNeeded()
         startProgressUpdates()
+    }
+
+    private func isSamePlayback(_ lhs: Track, _ rhs: Track) -> Bool {
+        // AppleScript metadata rounds durations to whole seconds.
+        let durationTolerance: TimeInterval = 2
+        return lhs.title == rhs.title
+            && lhs.artist == rhs.artist
+            && (lhs.album ?? "") == (rhs.album ?? "")
+            && abs(lhs.duration - rhs.duration) <= durationTolerance
+            && canonicalPlayerName(lhs.sourceApp) == canonicalPlayerName(rhs.sourceApp)
+    }
+
+    /// Spotify may start a track under one title and go on under another, such as
+    /// "Song" and "Song - 2022 Remaster", when it plays a different release of it.
+    private func isRenamed(_ current: Track, _ track: Track, position: TimeInterval?) -> Bool {
+        guard let position, position > 5 else { return false }
+        return current.artist == track.artist
+            && abs(current.duration - track.duration) <= 1
+            && canonicalPlayerName(current.sourceApp) == canonicalPlayerName(track.sourceApp)
+            && (track.title.hasPrefix(current.title) || current.title.hasPrefix(track.title))
+    }
+
+    /// Music.app may post both its own and the legacy iTunes notification.
+    private func canonicalPlayerName(_ sourceApp: String?) -> String? {
+        sourceApp == "iTunes" ? "Apple Music" : sourceApp
+    }
+
+    /// A track that already played to its end cannot be resumed: playing it
+    /// again is a new listen. Requiring the threshold too means a pause in the
+    /// last seconds of a very short track does not discard an unearned listen.
+    private func hasPlayedThrough(_ track: Track) -> Bool {
+        let endTolerance: TimeInterval = 3
+        return playedTime >= max(threshold(for: track), track.duration - endTolerance)
+    }
+
+    /// The player says that the track starts, though some of it was heard: it
+    /// is played again.
+    private func isBackAtTheBeginning(_ position: TimeInterval?) -> Bool {
+        guard let position else { return false }
+        return position <= 5 && playedTime > 10
+    }
+
+    private var playedTime: TimeInterval {
+        accumulatedPlayTime + (currentTrackStart.map { max(0, playbackClock() - $0) } ?? 0)
     }
 
     private func handleStopped() {
@@ -2309,7 +2733,7 @@ final class ScrobbleService: ObservableObject {
 
     private func updateElapsedPlayTime() {
         guard let start = currentTrackStart else { return }
-        accumulatedPlayTime += max(0, Date().timeIntervalSince(start))
+        accumulatedPlayTime += max(0, playbackClock() - start)
         elapsedForCurrentTrack = accumulatedPlayTime
         scrobbleProgress = progressValue(elapsed: elapsedForCurrentTrack, threshold: scrobbleThreshold)
         currentTrackStart = nil
@@ -2327,8 +2751,19 @@ final class ScrobbleService: ObservableObject {
         thresholdTask = Task {
             try? await Task.sleep(nanoseconds: UInt64(needed * 1_000_000_000))
             await MainActor.run {
+                // A resume keeps the same track, so the id check below cannot
+                // reject a timer that the preceding pause cancelled.
+                guard !Task.isCancelled else { return }
                 guard self.playbackState == "Playing", self.currentTrack?.id == track.id else { return }
                 self.updateElapsedPlayTime()
+                // Keep counting past the threshold so a finished track can be
+                // told apart from a paused one.
+                self.currentTrackStart = self.playbackClock()
+                // The timer may have run on while the Mac was asleep.
+                guard self.accumulatedPlayTime + 0.1 >= self.threshold(for: track) else {
+                    self.scheduleThresholdCheck()
+                    return
+                }
                 self.queueIfEligible(track)
             }
         }
@@ -2344,12 +2779,30 @@ final class ScrobbleService: ObservableObject {
         guard recentScrobbles[fingerprint] == nil else { return }
         let backends = activeSubmissionBackends
         guard !backends.isEmpty else { return }
+        // Restarting the app in the middle of a track, or running it twice,
+        // detects the same playback again with a start about a second off,
+        // which the services cannot recognize as the same listen.
+        // Each listen needs `threshold` of play time, so two of the same track
+        // cannot start closer together than that. For a track detected midway,
+        // whose start is a guess that shifts with every pause, a new listen is
+        // only plausible once the previous one could have ended (crossfades
+        // shorten it a little).
+        let spacing = wasCurrentTrackDetectedMidway
+            ? max(threshold(for: track), track.duration - 15)
+            : threshold(for: track)
+        guard queueStore.claimListen(track, minimumSpacing: spacing) else {
+            hasQueuedCurrentTrack = true
+            return
+        }
         for backend in backends {
-            let job = ScrobbleSubmissionJob(backend: backend, track: track)
+            let job = ScrobbleSubmissionJob(
+                backend: backend,
+                track: track,
+                owner: backend == .listenBrainz ? listenBrainzUsername?.nilIfBlank : nil
+            )
             guard !queuedSubmissionJobs.contains(where: { $0.fingerprint == job.fingerprint }) else { continue }
             queuedSubmissionJobs.append(job)
         }
-        queuedScrobbles = uniqueQueuedTracks(from: queuedSubmissionJobs)
         hasQueuedCurrentTrack = true
         persistQueue()
         scheduleRetryIfNeeded()
@@ -2366,31 +2819,54 @@ final class ScrobbleService: ObservableObject {
         min(240, max(30, track.duration * 0.5))
     }
 
+    /// Call after every change to `queuedSubmissionJobs`.
     private func persistQueue() {
+        queuedScrobbles = uniqueQueuedTracks(from: queuedSubmissionJobs)
         queueStore.saveJobs(queuedSubmissionJobs)
+        let status = queueStore.storageStatus
+        if status != queueStorageStatus {
+            queueStorageStatus = status
+        }
     }
 
-    private func isRetryableSubmissionError(_ error: Error) -> Bool {
-        if let listenBrainzError = error as? ListenBrainzError {
-            switch listenBrainzError {
-            case .missingToken, .invalidToken:
-                return false
-            case .invalidResponse, .api, .rateLimited, .transport:
-                return true
+    private enum SubmissionFailure {
+        /// The service, or the way to it, is not working: wait before sending
+        /// it anything.
+        case serviceUnavailable(retryAfter: TimeInterval?)
+        /// Perhaps only this listen: try it again later without delaying others.
+        case listenFailed
+        /// Pointless to repeat until the user signs in or saves a new token.
+        case needsAuthentication
+        /// The service refused this listen for good.
+        case rejected
+    }
+
+    private func submissionFailure(for error: Error) -> SubmissionFailure {
+        if let failure = error as? ListenBrainzRequestFailure {
+            if failure.isPermanentRejection { return .rejected }
+            switch (failure.error, failure.statusCode) {
+            case (.missingToken, _), (.invalidToken, _):
+                return .needsAuthentication
+            case (_, 413), (_, 422):
+                return .listenFailed
+            default:
+                // Without a connection, during an outage, or with a wrong
+                // server address or proxy, every listen would fail the same way.
+                return .serviceUnavailable(retryAfter: failure.retryAfter)
             }
         }
         guard let apiError = error as? CompatibilityAPIError else {
-            return true
+            return .serviceUnavailable(retryAfter: nil)
         }
         switch apiError {
-        case .networkUnavailable, .transport, .rateLimited:
-            return true
+        case let .rateLimited(retryAfter):
+            return .serviceUnavailable(retryAfter: retryAfter.map(TimeInterval.init))
+        case .networkUnavailable, .transport, .invalidResponse:
+            return .serviceUnavailable(retryAfter: nil)
         case .missingSession, .invalidCredentials, .invalidSession:
-            return false
-        case .invalidResponse:
-            return true
+            return .needsAuthentication
         case .api:
-            return false
+            return .rejected
         }
     }
 
@@ -2410,6 +2886,7 @@ final class ScrobbleService: ObservableObject {
                 guard self.playbackState == "Playing" else { return }
                 guard self.currentTrack?.id == track.id else { return }
                 guard !self.hasSentNowPlayingForCurrentTrack else { return }
+                guard self.scrobblingEnabled else { return }
 
                 Task {
                     var sent = false
@@ -2429,6 +2906,7 @@ final class ScrobbleService: ObservableObject {
                             }
                         }
                         await MainActor.run {
+                            guard self.currentTrack?.id == track.id else { return }
                             self.hasSentNowPlayingForCurrentTrack = sent
                         }
                     } catch {
@@ -2446,18 +2924,25 @@ final class ScrobbleService: ObservableObject {
     }
 
     private func scheduleRetryIfNeeded() {
-        guard scrobblingEnabled, hasSubmissionBackend else { return }
-        guard !queuedSubmissionJobs.isEmpty else { return }
-        guard !isRetryScheduled else { return }
+        // Held or rejected jobs alone must not schedule anything, or the timer
+        // would fire forever without sending a single request.
+        guard scrobblingEnabled else { return }
+        // The running pass schedules the next one itself when it ends.
+        guard !isSubmittingQueue else { return }
+        guard let dueDate = submittableJobs.map(nextAttemptDate).min() else { return }
 
-        let jittered = max(1, Int(Double(retryDelaySeconds) * retryJitter()))
-        let fireDate = Date().addingTimeInterval(TimeInterval(jittered))
+        let now = retryClock()
+        let shortestDelay = max(1, Double(initialRetryDelaySeconds) * retryJitter())
+        let fireDate = max(now.addingTimeInterval(shortestDelay), dueDate)
+        // A new listen must not wait for the retry of an older one.
+        if let nextRetryAt, nextRetryAt <= fireDate { return }
         isRetryScheduled = true
         nextRetryAt = fireDate
+        let delay = fireDate.timeIntervalSince(now)
 
         retryTask?.cancel()
         retryTask = Task {
-            await sleepFunction(UInt64(jittered) * 1_000_000_000)
+            await sleepFunction(UInt64(delay * 1_000_000_000))
             guard !Task.isCancelled else { return }
             await MainActor.run {
                 guard !Task.isCancelled else { return }
@@ -2469,8 +2954,25 @@ final class ScrobbleService: ObservableObject {
             guard !Task.isCancelled else { return }
             await submitQueued()
         }
+    }
 
-        retryDelaySeconds = min(retryDelaySeconds * 2, 7200)
+    private func nextAttemptDate(for job: ScrobbleSubmissionJob) -> Date {
+        max(
+            retryHolds[job.id]?.until ?? .distantPast,
+            servicePauses[job.backend]?.until ?? .distantPast
+        )
+    }
+
+    /// Call after a change to a backend's settings or session. Jobs that were
+    /// held until now start with a fresh backoff instead of waiting out one
+    /// that grew for another backend; if nothing is left to send, a pending
+    /// retry is dropped.
+    private func updateRetrySchedule(previouslySubmittable: Set<ScrobbleBackend>) {
+        let submittable = submittableBackends
+        if submittable.isEmpty || !submittable.isSubset(of: previouslySubmittable) {
+            resetRetryBackoff()
+        }
+        scheduleRetryIfNeeded()
     }
 
     private func cancelRetrySchedule() {
@@ -2480,9 +2982,15 @@ final class ScrobbleService: ObservableObject {
         nextRetryAt = nil
     }
 
-    private func resetRetryBackoff() {
+    private func resetRetryBackoff(includingServerPauses: Bool = false) {
         cancelRetrySchedule()
-        retryDelaySeconds = 2
+        retryDelaySeconds = initialRetryDelaySeconds
+        retryHolds.removeAll()
+        endServicePauses(includingServerPauses: includingServerPauses)
+    }
+
+    private func endServicePauses(includingServerPauses: Bool = false) {
+        servicePauses = servicePauses.filter { $0.value.isRequiredByServer && !includingServerPauses }
     }
 
     private func pruneRecentScrobbles() {
@@ -2524,32 +3032,38 @@ final class ScrobbleService: ObservableObject {
         lastAPIError = nil
         lastRecoveryHint = nil
 
+        // Cancelling the task is not enough: a request that was already
+        // answered still delivers its result after the track has changed.
+        func isCurrent() -> Bool { currentTrack?.id == track.id }
         var loadedAnything = false
         var degraded = false
 
         guard apiConfigured else {
             do {
-                currentOpenEntityDetails = try await musicBrainz.lookup(
+                let details = try await musicBrainz.lookup(
                     track: track.title,
                     artist: track.artist,
                     release: track.album
                 )
-                if let currentOpenEntityDetails {
-                    currentOpenEnrichment = await loadOpenEnrichment(
-                        details: currentOpenEntityDetails,
-                        track: track.title,
-                        artist: track.artist,
-                        release: track.album
-                    )
-                    currentArtistDetails = openArtistDetails(
-                        fallback: openArtistFallback(from: currentOpenEntityDetails, enrichment: currentOpenEnrichment),
-                        originalArtist: track.artist
-                    )
-                }
+                guard isCurrent() else { return }
+                currentOpenEntityDetails = details
+                let enrichment = await loadOpenEnrichment(
+                    details: details,
+                    track: track.title,
+                    artist: track.artist,
+                    release: track.album
+                )
+                guard isCurrent() else { return }
+                currentOpenEnrichment = enrichment
+                currentArtistDetails = openArtistDetails(
+                    fallback: openArtistFallback(from: details, enrichment: enrichment),
+                    originalArtist: track.artist
+                )
                 loadedAnything = true
             } catch is CancellationError {
                 return
             } catch {
+                guard isCurrent() else { return }
                 currentOpenEntityDetails = nil
                 currentOpenEnrichment = nil
                 degraded = true
@@ -2557,6 +3071,7 @@ final class ScrobbleService: ObservableObject {
             }
             currentTrackDetails = nil
             await resolveCurrentTrackArtwork(for: track)
+            guard isCurrent() else { return }
             exploreStatus = loadedAnything
                 ? (degraded
                     ? AppLocalization.string("Loaded open metadata (limited)")
@@ -2566,53 +3081,62 @@ final class ScrobbleService: ObservableObject {
         }
 
         do {
-            currentTrackDetails = try await api.fetchTrackDetails(artist: track.artist, track: track.title)
+            let details = try await api.fetchTrackDetails(artist: track.artist, track: track.title)
+            guard isCurrent() else { return }
+            currentTrackDetails = details
             loadedAnything = true
         } catch is CancellationError {
             return
         } catch {
+            guard isCurrent() else { return }
             currentTrackDetails = nil
             degraded = true
             handle(error: error)
         }
 
         do {
-            currentArtistDetails = try await api.fetchArtistDetails(artist: track.artist)
+            let details = try await api.fetchArtistDetails(artist: track.artist)
+            guard isCurrent() else { return }
+            currentArtistDetails = details
             loadedAnything = true
         } catch is CancellationError {
             return
         } catch {
+            guard isCurrent() else { return }
             currentArtistDetails = nil
             degraded = true
             handle(error: error)
         }
 
         do {
-            currentOpenEntityDetails = try await musicBrainz.lookup(
+            let details = try await musicBrainz.lookup(
                 track: track.title,
                 artist: track.artist,
                 release: track.album
             )
-            if let currentOpenEntityDetails {
-                currentOpenEnrichment = await loadOpenEnrichment(
-                    details: currentOpenEntityDetails,
-                    track: track.title,
-                    artist: track.artist,
-                    release: track.album
-                )
-                let openDetails = openArtistDetails(
-                    fallback: openArtistFallback(from: currentOpenEntityDetails, enrichment: currentOpenEnrichment),
-                    originalArtist: track.artist
-                )
-                currentArtistDetails = mergeArtistDetails(
-                    preferredOpenDetails: openDetails,
-                    compatibilityDetails: currentArtistDetails
-                )
-            }
+            guard isCurrent() else { return }
+            currentOpenEntityDetails = details
+            let enrichment = await loadOpenEnrichment(
+                details: details,
+                track: track.title,
+                artist: track.artist,
+                release: track.album
+            )
+            guard isCurrent() else { return }
+            currentOpenEnrichment = enrichment
+            let openDetails = openArtistDetails(
+                fallback: openArtistFallback(from: details, enrichment: enrichment),
+                originalArtist: track.artist
+            )
+            currentArtistDetails = mergeArtistDetails(
+                preferredOpenDetails: openDetails,
+                compatibilityDetails: currentArtistDetails
+            )
             loadedAnything = true
         } catch is CancellationError {
             return
         } catch {
+            guard isCurrent() else { return }
             currentOpenEntityDetails = nil
             currentOpenEnrichment = nil
             degraded = true
@@ -3025,7 +3549,7 @@ final class ScrobbleService: ObservableObject {
             recordingMbid: currentOpenEntityDetails?.recordingMBID,
             recordingMsid: currentListenBrainzRecordingMSID
         )
-        if case let .recordingMSID(recordingMSID) = identity {
+        if case let .recordingMSID(recordingMSID) = identity, currentTrack?.id == track.id {
             currentListenBrainzRecordingMSID = recordingMSID
         }
         return identity
@@ -3156,9 +3680,9 @@ final class ScrobbleService: ObservableObject {
                 self.globalTopArtistNames = (try? await global) ?? []
                 self.tracksPerDayAverage = self.computeTracksPerDayAverage(profile)
                 self.profileStatus = AppLocalization.string("Loaded")
-            } catch is CancellationError {
-                return
             } catch {
+                // Only signing out or a newer refresh cancels this task.
+                guard !self.isCancellation(error) else { return }
                 self.handle(error: error)
                 self.profileStatus = AppLocalization.string("Failed to load profile")
             }
@@ -3167,6 +3691,7 @@ final class ScrobbleService: ObservableObject {
 
     private func refreshScrobblesData() async {
         refreshListenBrainzState()
+        let previousStatus = scrobblesStatus
         scrobblesStatus = AppLocalization.string("Loading listens...")
         lastAPIError = nil
         lastRecoveryHint = nil
@@ -3174,12 +3699,19 @@ final class ScrobbleService: ObservableObject {
         if listenBrainzEnabled, let username = listenBrainzUsername?.nilIfBlank {
             do {
                 let listens = try await listenBrainz.fetchRecentListens(username: username, count: 100)
-                latestScrobbles = listens.map(CompatibilityRecentScrobble.init(listenBrainzListen:))
+                guard listenBrainzUsername == username else { return }
+                latestScrobbles = listens.map { listen in
+                    CompatibilityRecentScrobble(listenBrainzListen: listen)
+                        .withLoved(lovedSongs.contains(songKey(title: listen.trackName, artist: listen.artistName)))
+                }
                 scrobblesStatus = AppLocalization.string("Loaded ListenBrainz listens")
                 return
-            } catch is CancellationError {
-                return
             } catch {
+                guard listenBrainzUsername == username else { return }
+                guard !isCancellation(error) else {
+                    scrobblesStatus = previousStatus
+                    return
+                }
                 handleListenBrainz(error: error)
                 if !isAuthenticated {
                     latestScrobbles = []
@@ -3198,9 +3730,11 @@ final class ScrobbleService: ObservableObject {
         do {
             latestScrobbles = try await api.fetchRecentScrobbles(limit: 1000)
             scrobblesStatus = AppLocalization.string("Loaded")
-        } catch is CancellationError {
-            return
         } catch {
+            guard !isCancellation(error) else {
+                scrobblesStatus = previousStatus
+                return
+            }
             handle(error: error)
             scrobblesStatus = AppLocalization.string("Failed to load listens")
         }
@@ -3212,6 +3746,7 @@ final class ScrobbleService: ObservableObject {
             friendsListening = []
             return
         }
+        let previousStatus = friendsStatus
         friendsStatus = AppLocalization.string("Loading people...")
         lastAPIError = nil
         lastRecoveryHint = nil
@@ -3245,9 +3780,11 @@ final class ScrobbleService: ObservableObject {
             let nowCount = friendsListening.filter { inferredNowPlayingState(for: $0) }.count
             friendsStatus = AppLocalization.string("Loaded \(friendsListening.count) people (\(nowCount) listening now)")
             scheduleSeparationRefresh()
-        } catch is CancellationError {
-            return
         } catch {
+            guard !isCancellation(error) else {
+                friendsStatus = previousStatus
+                return
+            }
             handle(error: error)
             friendsStatus = AppLocalization.string("Failed to load people")
         }
@@ -3259,6 +3796,7 @@ final class ScrobbleService: ObservableObject {
             neighbours = []
             return
         }
+        let previousStatus = neighboursStatus
         neighboursStatus = AppLocalization.string("Loading related listeners...")
         lastAPIError = nil
         lastRecoveryHint = nil
@@ -3267,8 +3805,6 @@ final class ScrobbleService: ObservableObject {
             neighbours = try await api.fetchNeighbours(limit: 500)
             neighboursStatus = AppLocalization.string("Loaded \(neighbours.count) related listeners")
             scheduleSeparationRefresh()
-        } catch is CancellationError {
-            return
         } catch let CompatibilityAPIError.api(code, message)
             where code == 3 && message.localizedCaseInsensitiveContains("invalid method") {
             if friendsListening.isEmpty {
@@ -3278,6 +3814,10 @@ final class ScrobbleService: ObservableObject {
             neighboursStatus = AppLocalization.string("Related-listener endpoint unavailable; showing \(neighbours.count) people")
             scheduleSeparationRefresh()
         } catch {
+            guard !isCancellation(error) else {
+                neighboursStatus = previousStatus
+                return
+            }
             handle(error: error)
             neighboursStatus = AppLocalization.string("Failed to load related listeners")
         }
@@ -3533,7 +4073,7 @@ final class ScrobbleService: ObservableObject {
                     guard self.playbackState == "Playing" else { return }
                     let base = self.accumulatedPlayTime
                     if let start = self.currentTrackStart {
-                        self.elapsedForCurrentTrack = base + max(0, Date().timeIntervalSince(start))
+                        self.elapsedForCurrentTrack = base + max(0, self.playbackClock() - start)
                         self.scrobbleProgress = self.progressValue(
                             elapsed: self.elapsedForCurrentTrack,
                             threshold: self.scrobbleThreshold
@@ -3595,13 +4135,117 @@ final class ScrobbleService: ObservableObject {
         }
     }
 
-    private var hasSubmissionBackend: Bool {
-        isAuthenticated || listenBrainz.isReadyForListenSubmission
+    /// Backends that have jobs to be sent and can take them right now.
+    private var submittableBackends: Set<ScrobbleBackend> {
+        Set(submittableJobs.map(\.backend))
+    }
+
+    private var submittableJobs: [ScrobbleSubmissionJob] {
+        let backends = Set(queuedSubmissionJobs.map(\.backend)).filter { canSubmit(to: $0) }
+        return queuedSubmissionJobs.filter {
+            !$0.isRejected && backends.contains($0.backend) && !belongsToAnotherUser($0)
+        }
+    }
+
+    /// Whether a listen was heard by a ListenBrainz user other than the one who
+    /// is connected now. It waits until that user connects again. While nobody
+    /// knows whose the current token is, nothing is ruled out.
+    func belongsToAnotherUser(_ job: ScrobbleSubmissionJob) -> Bool {
+        guard job.backend == .listenBrainz, let owner = job.owner, isListenBrainzAccountIdentified else { return false }
+        return owner.caseInsensitiveCompare(listenBrainzUsername ?? "") != .orderedSame
+    }
+
+    private var isListenBrainzAccountIdentified: Bool {
+        if listenBrainzUsername?.nilIfBlank != nil { return true }
+        guard let anonymousListenBrainzCredentials else { return false }
+        return anonymousListenBrainzCredentials == listenBrainzCredentials
+    }
+
+    /// Finds out whose token this is before the first listen is sent with it.
+    private func identifyListenBrainzAccount() async {
+        let credentials = listenBrainzCredentials
+        do {
+            let validation = try await listenBrainz.validate()
+            guard credentials == listenBrainzCredentials else {
+                forgetListenBrainzUsername()
+                return
+            }
+            handleIdentified(username: validation.username, credentials: credentials)
+            refreshListenBrainzState()
+        } catch {
+            guard !isCancellation(error), credentials == listenBrainzCredentials else { return }
+            if error as? ListenBrainzError == .cannotCheckToken {
+                // A compatible server that takes listens but not this question.
+                handleIdentified(username: nil, credentials: credentials)
+                return
+            }
+            handleListenBrainz(error: error)
+            switch error {
+            case ListenBrainzError.invalidToken:
+                rejectedListenBrainzCredentials = credentials
+            case let ListenBrainzError.rateLimited(retryAfter):
+                pauseSubmissions(to: .listenBrainz, retryAfter: retryAfter)
+            default:
+                pauseSubmissions(to: .listenBrainz, retryAfter: nil)
+            }
+        }
+    }
+
+    private func handleIdentified(username: String?, credentials: ListenBrainzCredentials?) {
+        listenBrainzUsername = username
+        anonymousListenBrainzCredentials = username?.nilIfBlank == nil ? credentials : nil
+        adoptOwnerlessJobs()
+    }
+
+    /// The token changed while the server was being asked about the old one,
+    /// and the client has stored the old answer.
+    private func forgetListenBrainzUsername() {
+        var settings = listenBrainz.settings
+        settings.username = nil
+        try? listenBrainz.update(settings: settings, token: nil)
+        refreshListenBrainzState()
+    }
+
+    private func adoptOwnerlessJobs() {
+        guard let username = listenBrainzUsername?.nilIfBlank,
+              queuedSubmissionJobs.contains(where: { $0.backend == .listenBrainz && $0.owner == nil }) else { return }
+        for index in queuedSubmissionJobs.indices
+        where queuedSubmissionJobs[index].backend == .listenBrainz && queuedSubmissionJobs[index].owner == nil {
+            queuedSubmissionJobs[index].owner = username
+        }
+        persistQueue()
+    }
+
+    private func canSubmit(to backend: ScrobbleBackend) -> Bool {
+        switch backend {
+        case .compatibility:
+            // Without credentials for the service the app runs a preview client
+            // that accepts any sign-in and discards what it is given.
+            return isAuthenticated && api.isConfigured
+        case .listenBrainz:
+            return listenBrainz.isReadyForListenSubmission && !isListenBrainzTokenRejected
+        }
+    }
+
+    private struct ListenBrainzCredentials: Equatable {
+        let token: String
+        let baseURL: URL
+    }
+
+    private var listenBrainzCredentials: ListenBrainzCredentials? {
+        listenBrainz.token.map {
+            ListenBrainzCredentials(token: $0, baseURL: listenBrainz.settings.baseURL)
+        }
+    }
+
+    private var isListenBrainzTokenRejected: Bool {
+        guard let rejectedListenBrainzCredentials else { return false }
+        return rejectedListenBrainzCredentials == listenBrainzCredentials
     }
 
     private var activeSubmissionBackends: [ScrobbleBackend] {
         var backends: [ScrobbleBackend] = []
-        if isAuthenticated {
+        if canSubmit(to: .compatibility) {
             backends.append(.compatibility)
         }
         if listenBrainz.isReadyForListenSubmission {
@@ -3637,6 +4281,10 @@ final class ScrobbleService: ObservableObject {
             listenBrainzStatus = hasToken
                 ? AppLocalization.string("Configured but disabled")
                 : AppLocalization.string("Not configured")
+        } else if isListenBrainzTokenRejected {
+            let message = ListenBrainzError.invalidToken.localizedDescription
+            listenBrainzAuthenticated = false
+            listenBrainzStatus = AppLocalization.string("Failed: \(message)")
         } else if let username = settings.username {
             listenBrainzAuthenticated = hasToken
             listenBrainzStatus = hasToken
@@ -3660,7 +4308,20 @@ final class ScrobbleService: ObservableObject {
         }
     }
 
+    /// Whether the request was stopped by the app itself, for example because
+    /// the user left the page, which is not a failure to report.
+    /// False when the account changed while a request was on its way: its
+    /// answer belongs to somebody else.
+    private func isCurrentListenBrainzUser(_ username: String) -> Bool {
+        listenBrainzEnabled && listenBrainzUsername?.caseInsensitiveCompare(username) == .orderedSame
+    }
+
+    private func isCancellation(_ error: Error) -> Bool {
+        Task.isCancelled || error is CancellationError || (error as? URLError)?.code == .cancelled
+    }
+
     private func handleListenBrainz(error: Error) {
+        guard !isCancellation(error) else { return }
         let message: String
         if let listenBrainzError = error as? ListenBrainzError {
             message = listenBrainzError.localizedDescription
@@ -3675,6 +4336,7 @@ final class ScrobbleService: ObservableObject {
     }
 
     private func handle(error: Error) {
+        guard !isCancellation(error) else { return }
         if let apiError = error as? CompatibilityAPIError {
             lastAPIError = apiError.localizedDescription.replacingOccurrences(of: "legacy provider", with: "the compatibility service")
             lastRecoveryHint = apiError.recoverySuggestion?.replacingOccurrences(of: "legacy provider", with: "the compatibility service")
@@ -3728,6 +4390,22 @@ final class ScrobbleService: ObservableObject {
 }
 
 private extension CompatibilityRecentScrobble {
+    func withLoved(_ loved: Bool) -> CompatibilityRecentScrobble {
+        CompatibilityRecentScrobble(
+            id: id,
+            track: track,
+            artist: artist,
+            album: album,
+            artworkResolution: artworkResolution,
+            url: url,
+            loved: loved,
+            playedAt: playedAt,
+            nowPlaying: nowPlaying,
+            recordingMbid: recordingMbid,
+            recordingMsid: recordingMsid
+        )
+    }
+
     init(listenBrainzListen listen: ListenBrainzListen) {
         self.init(
             id: "listenbrainz-\(listen.id)",
@@ -3742,6 +4420,22 @@ private extension CompatibilityRecentScrobble {
             nowPlaying: false,
             recordingMbid: listen.recordingMBID,
             recordingMsid: listen.recordingMSID
+        )
+    }
+}
+
+private extension ListenBrainzStatsSnapshot {
+    func removingRecentListen(where shouldRemove: (ListenBrainzListen) -> Bool) -> ListenBrainzStatsSnapshot {
+        ListenBrainzStatsSnapshot(
+            username: username,
+            range: range,
+            totalListenCount: totalListenCount,
+            listeningActivity: listeningActivity,
+            topArtists: topArtists,
+            topReleases: topReleases,
+            topRecordings: topRecordings,
+            recentListens: recentListens.filter { !shouldRemove($0) },
+            fetchedAt: fetchedAt
         )
     }
 }

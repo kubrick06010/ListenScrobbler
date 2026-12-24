@@ -6,7 +6,9 @@ protocol MobileListenBrainzClient {
     func update(settings: ListenBrainzSettings, token: String?) throws
     func clear()
     func validate() async throws -> ListenBrainzValidation
+    func validate(token: String, baseURL: URL) async throws -> ListenBrainzValidation
     func fetchRecentListens(username: String, count: Int) async throws -> [ListenBrainzListen]
+    func fetchListens(username: String, during period: ClosedRange<Date>, count: Int) async throws -> [ListenBrainzListen]
     func fetchCurrentPin(username: String) async throws -> ListenBrainzPinnedRecording?
     func deleteListen(listenedAt: Date, recordingMsid: String) async throws
     func loveRecording(recordingMbid: String) async throws
@@ -29,7 +31,7 @@ protocol MobileListenBrainzClient {
     func fetchFollowing(username: String) async throws -> [String]
     func fetchSimilarUsers(username: String, count: Int) async throws -> [ListenBrainzSimilarUser]
     func fetchSocialListenActivity(usernames: [String], countPerUser: Int) async throws -> [ListenBrainzSocialListen]
-    func submitListen(_ track: Track) async throws
+    func submitListenReportingFailure(_ track: Track) async throws
 }
 
 extension ListenBrainzService: MobileListenBrainzClient {}
@@ -414,6 +416,8 @@ public struct MobileScrobbleCandidate: Codable, Equatable {
     public let album: String?
     public let duration: TimeInterval
     public let listenedAt: Date
+    /// When playback started, if the source knows it.
+    public let startedAt: Date?
     public let source: String
     public let sourceMetadata: MobileScrobbleSourceMetadata?
 
@@ -423,6 +427,7 @@ public struct MobileScrobbleCandidate: Codable, Equatable {
         album: String?,
         duration: TimeInterval,
         listenedAt: Date,
+        startedAt: Date? = nil,
         source: String,
         sourceMetadata: MobileScrobbleSourceMetadata? = nil
     ) {
@@ -431,6 +436,7 @@ public struct MobileScrobbleCandidate: Codable, Equatable {
         self.album = album
         self.duration = duration
         self.listenedAt = listenedAt
+        self.startedAt = startedAt
         self.source = source
         self.sourceMetadata = sourceMetadata
     }
@@ -438,10 +444,13 @@ public struct MobileScrobbleCandidate: Codable, Equatable {
 
 @MainActor
 public final class MobileListeningStore: ObservableObject {
+    /// Whether an account is signed in. A request that fails for a passing
+    /// reason is reported in `connectionIssue` and does not change this.
     public enum ConnectionState: Equatable {
         case disconnected
         case connected(username: String)
         case loading
+        /// Connecting failed, or ListenBrainz refused the saved token.
         case failed(String)
 
         public var statusText: String {
@@ -459,6 +468,8 @@ public final class MobileListeningStore: ObservableObject {
     }
 
     @Published public private(set) var connectionState: ConnectionState
+    /// Why the last refresh or reconnection attempt failed, while signed in.
+    @Published public private(set) var connectionIssue: String?
     @Published public private(set) var recentListens: [MobileListenSummary] = []
     @Published public private(set) var currentPin: MobilePinnedRecording?
     @Published public private(set) var statsSnapshot: MobileStatsSnapshot?
@@ -485,8 +496,16 @@ public final class MobileListeningStore: ObservableObject {
     private let listenBrainz: MobileListenBrainzClient
     private let openMetadata: MobileOpenMetadataClient
     private let widgetSnapshotStore: MobileWidgetSnapshotStore
+    private let pendingScrobbleStore: MobilePendingScrobbleStoring
     private let automaticallyHydratesArtwork: Bool
     private var artworkHydrationTask: Task<Void, Never>?
+    /// Changes when the user connects or disconnects, so a request started
+    /// before that cannot bring the previous account's data back.
+    private var session = 0
+    private var statsRequest = 0
+    private var searchRequest = 0
+    private var listensLoadedAt: Date?
+    private var hasLoadedRecommendations = false
     private let logger = Logger(subsystem: "org.listenscrobbler.app.ios", category: "listenbrainz")
 
     public convenience init() {
@@ -495,6 +514,8 @@ public final class MobileListeningStore: ObservableObject {
             settingsStore: settingsStore,
             listenBrainz: ListenBrainzService(settingsStore: settingsStore),
             openMetadata: MusicBrainzService(),
+            widgetSnapshotStore: MobileWidgetSnapshotStore(),
+            pendingScrobbleStore: MobilePendingScrobbleStore(),
             automaticallyHydratesArtwork: true
         )
     }
@@ -503,23 +524,25 @@ public final class MobileListeningStore: ObservableObject {
         settingsStore: ListenBrainzSettingsStore,
         listenBrainz: MobileListenBrainzClient,
         openMetadata: MobileOpenMetadataClient = MusicBrainzService(),
-        widgetSnapshotStore: MobileWidgetSnapshotStore = MobileWidgetSnapshotStore(),
+        widgetSnapshotStore: MobileWidgetSnapshotStore,
+        pendingScrobbleStore: MobilePendingScrobbleStoring,
         automaticallyHydratesArtwork: Bool = false
     ) {
         self.settingsStore = settingsStore
         self.listenBrainz = listenBrainz
         self.openMetadata = openMetadata
         self.widgetSnapshotStore = widgetSnapshotStore
+        self.pendingScrobbleStore = pendingScrobbleStore
         self.automaticallyHydratesArtwork = automaticallyHydratesArtwork
         let settings = settingsStore.load()
         if let username = Self.nonBlank(settings.username), settingsStore.hasStoredToken() {
             self.connectionState = .connected(username: username)
-            logger.info("Mobile listening store restored connected session for user \(username, privacy: .public)")
+            logger.info("Mobile listening store restored connected session for user \(username, privacy: .private)")
         } else {
             self.connectionState = .disconnected
             logger.info("Mobile listening store initialized disconnected")
         }
-        persistWidgetSnapshot()
+        updateWidgetSnapshot()
     }
 
     public var configuredUsername: String {
@@ -535,70 +558,97 @@ public final class MobileListeningStore: ObservableObject {
         settingsStore.hasStoredToken()
     }
 
-    public func connect(token: String, baseURL: URL = URL(string: "https://api.listenbrainz.org")!) async {
+    /// Returns whether the account is now connected with `token`. When it is
+    /// not, an account that was connected before stays connected.
+    @discardableResult
+    public func connect(token: String, baseURL: URL = URL(string: "https://api.listenbrainz.org")!) async -> Bool {
+        guard connectionState != .loading else { return false }
+        let previousState = connectionState
         let trimmedToken = token.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmedToken.isEmpty else {
             logger.warning("ListenBrainz connect rejected empty token")
-            connectionState = .failed(AppLocalization.string("Paste a ListenBrainz token."))
-            return
+            reportConnectFailure(AppLocalization.string("Paste a ListenBrainz token."), previousState: previousState)
+            return false
         }
 
         logger.info("ListenBrainz connect started")
+        session += 1
+        let session = session
+        let previousSettings = settingsStore.load()
         connectionState = .loading
 
+        let failure: String
         do {
-            try listenBrainz.update(
-                settings: ListenBrainzSettings(
-                    isEnabled: true,
-                    submitNowPlaying: true,
-                    submitListens: true,
-                    baseURL: baseURL,
-                    username: settingsStore.load().username
-                ),
-                token: trimmedToken
-            )
+            let validation = try await listenBrainz.validate(token: trimmedToken, baseURL: baseURL)
+            guard session == self.session else { return false }
 
-            let validation = try await listenBrainz.validate()
-            guard validation.isValid, let username = Self.nonBlank(validation.username) else {
-                logger.error("ListenBrainz token validation failed: \(validation.message, privacy: .public)")
-                connectionState = .failed(validation.message)
-                return
+            if validation.isValid, let username = Self.nonBlank(validation.username) {
+                try listenBrainz.update(
+                    settings: ListenBrainzSettings(
+                        isEnabled: true,
+                        submitNowPlaying: true,
+                        submitListens: true,
+                        baseURL: baseURL,
+                        username: username
+                    ),
+                    token: trimmedToken
+                )
+
+                if previousSettings.username?.caseInsensitiveCompare(username) != .orderedSame {
+                    clearAccountData()
+                }
+                connectionState = .connected(username: username)
+                connectionIssue = nil
+                logger.info("ListenBrainz connect succeeded for user \(username, privacy: .private)")
+                await refresh()
+                await refreshStats()
+                await refreshRecommendations()
+                await refreshSocial()
+                return session == self.session
             }
-
-            try listenBrainz.update(
-                settings: ListenBrainzSettings(
-                    isEnabled: true,
-                    submitNowPlaying: true,
-                    submitListens: true,
-                    baseURL: baseURL,
-                    username: username
-                ),
-                token: trimmedToken
-            )
-
-            connectionState = .connected(username: username)
-            logger.info("ListenBrainz connect succeeded for user \(username, privacy: .public)")
-            await refresh()
-            await refreshStats()
-            await refreshRecommendations()
-            await refreshSocial()
+            logger.error("ListenBrainz token validation failed: \(validation.message, privacy: .private)")
+            failure = validation.message
         } catch {
-            logger.error("ListenBrainz connect failed: \(error.localizedDescription, privacy: .public)")
-            connectionState = .failed(error.localizedDescription)
-            persistWidgetSnapshot()
+            logger.error("ListenBrainz connect failed: \(Self.kind(of: error), privacy: .public) \(error.localizedDescription, privacy: .private)")
+            guard session == self.session else { return false }
+            failure = error.localizedDescription
         }
+
+        reportConnectFailure(failure, previousState: previousState)
+        return false
+    }
+
+    private func reportConnectFailure(_ message: String, previousState: ConnectionState) {
+        if case .connected = previousState {
+            connectionState = previousState
+            connectionIssue = message
+        } else {
+            connectionState = .failed(message)
+            connectionIssue = nil
+        }
+        updateWidgetSnapshot()
     }
 
     public func disconnect() {
         logger.info("ListenBrainz disconnect requested")
+        session += 1
+        listenBrainz.clear()
+        clearAccountData()
+        connectionState = .disconnected
+        connectionIssue = nil
+        updateWidgetSnapshot()
+    }
+
+    private func clearAccountData() {
         artworkHydrationTask?.cancel()
         artworkHydrationTask = nil
-        listenBrainz.clear()
         recentListens = []
+        listensLoadedAt = nil
         currentPin = nil
         statsSnapshot = nil
         statsStatus = AppLocalization.string("Connect ListenBrainz to load stats")
         recommendedRecordings = []
+        hasLoadedRecommendations = false
         recommendationsStatus = AppLocalization.string("Connect ListenBrainz to load recommendations")
         socialSnapshot = nil
         socialStatus = AppLocalization.string("Connect ListenBrainz to load social activity")
@@ -608,20 +658,22 @@ public final class MobileListeningStore: ObservableObject {
         radioArtists = []
         radioStatus = AppLocalization.string("Load a recommendation radio queue")
         listenActionStatus = ""
-        connectionState = .disconnected
         widgetSnapshotStore.clear()
-        persistWidgetSnapshot()
     }
 
     public func refresh() async {
+        if case .failed = connectionState, hasStoredToken {
+            await restoreConnection()
+        }
         guard case let .connected(username) = connectionState else {
-            persistWidgetSnapshot()
+            updateWidgetSnapshot()
             return
         }
 
         artworkHydrationTask?.cancel()
         artworkHydrationTask = nil
-        logger.info("ListenBrainz refresh started for user \(username, privacy: .public)")
+        logger.info("ListenBrainz refresh started for user \(username, privacy: .private)")
+        let session = session
         isRefreshing = true
         defer { isRefreshing = false }
 
@@ -630,15 +682,70 @@ public final class MobileListeningStore: ObservableObject {
             async let pin = listenBrainz.fetchCurrentPin(username: username)
 
             let loadedListens = try await listens.map(MobileListenSummary.init(listen:))
+            guard session == self.session else { return }
             recentListens = loadedListens
-            currentPin = try await pin.map(MobilePinnedRecording.init(pin:))
-            persistWidgetSnapshot()
+            listensLoadedAt = .now
+            let loadedPin = try await pin.map(MobilePinnedRecording.init(pin:))
+            guard session == self.session else { return }
+            currentPin = loadedPin
+            connectionIssue = nil
+            updateWidgetSnapshot()
             logger.info("ListenBrainz refresh succeeded with \(self.recentListens.count, privacy: .public) recent listens; pin present: \(self.currentPin != nil, privacy: .public)")
             scheduleRecentListenArtworkHydration(loadedListens)
         } catch {
-            logger.error("ListenBrainz refresh failed: \(error.localizedDescription, privacy: .public)")
-            connectionState = .failed(error.localizedDescription)
-            persistWidgetSnapshot()
+            // Leaving the screen cancels a pull to refresh; that is no failure.
+            guard session == self.session, !Self.isCancellation(error) else { return }
+            logger.error("ListenBrainz refresh failed: \(Self.kind(of: error), privacy: .public) \(error.localizedDescription, privacy: .private)")
+            connectionIssue = error.localizedDescription
+            noteRejectedToken(error)
+            updateWidgetSnapshot()
+        }
+    }
+
+    /// Asks ListenBrainz again after it refused the saved token: it also does
+    /// that while an account is paused or has no confirmed email address.
+    private func restoreConnection() async {
+        let session = session
+        do {
+            let validation = try await listenBrainz.validate()
+            guard session == self.session,
+                  validation.isValid,
+                  let username = Self.nonBlank(validation.username) else { return }
+            connectionState = .connected(username: username)
+        } catch {
+            logger.error("ListenBrainz still refuses the saved token: \(Self.kind(of: error), privacy: .public)")
+        }
+    }
+
+    /// Only a refused or missing token ends the connection.
+    private func noteRejectedToken(_ error: Error) {
+        switch error {
+        case ListenBrainzError.invalidToken, ListenBrainzError.missingToken:
+            connectionState = .failed(
+                AppLocalization.string("ListenBrainz did not accept the saved token. Connect again with a new token.")
+            )
+            connectionIssue = nil
+            updateWidgetSnapshot()
+        default:
+            break
+        }
+    }
+
+    private static func isCancellation(_ error: Error) -> Bool {
+        error is CancellationError || (error as? URLError)?.code == .cancelled || Task.isCancelled
+    }
+
+    /// A category for the log. The full message can quote a username or track.
+    private static func kind(of error: Error) -> String {
+        switch error {
+        case ListenBrainzError.missingToken: return "missingToken"
+        case ListenBrainzError.invalidToken: return "invalidToken"
+        case ListenBrainzError.invalidResponse: return "invalidResponse"
+        case ListenBrainzError.cannotCheckToken: return "cannotCheckToken"
+        case ListenBrainzError.rateLimited: return "rateLimited"
+        case ListenBrainzError.api: return "api"
+        case ListenBrainzError.transport: return "transport"
+        default: return String(describing: type(of: error))
         }
     }
 
@@ -649,14 +756,16 @@ public final class MobileListeningStore: ObservableObject {
             return false
         }
 
-        logger.info("ListenBrainz listen delete requested for \(listen.trackName, privacy: .public)")
+        logger.info("ListenBrainz listen delete requested for \(listen.trackName, privacy: .private)")
         do {
             try await listenBrainz.deleteListen(listenedAt: listenedAt, recordingMsid: recordingMSID)
             recentListens.removeAll { $0.id == listen.id }
-            persistWidgetSnapshot()
+            updateWidgetSnapshot()
             return true
         } catch {
-            logger.error("ListenBrainz listen delete failed: \(error.localizedDescription, privacy: .public)")
+            logger.error("ListenBrainz listen delete failed: \(Self.kind(of: error), privacy: .public) \(error.localizedDescription, privacy: .private)")
+            listenActionStatus = AppLocalization.localizedStringWithFormat(AppLocalization.string("Could not delete %@"), listen.trackName)
+            noteRejectedToken(error)
             return false
         }
     }
@@ -695,9 +804,8 @@ public final class MobileListeningStore: ObservableObject {
         defer { isUpdatingListenAction = false }
 
         do {
-            if currentPin != nil {
-                try await listenBrainz.unpinCurrentRecording()
-            }
+            // ListenBrainz replaces the active pin by itself. Removing it first
+            // would lose it if this request fails.
             if let recordingMBID {
                 try await listenBrainz.pinRecording(recordingMbid: recordingMBID, blurb: blurb, pinnedUntil: nil)
             } else if let recordingMSID {
@@ -707,8 +815,9 @@ public final class MobileListeningStore: ObservableObject {
             listenActionStatus = AppLocalization.localizedStringWithFormat(AppLocalization.string("Pinned %@"), seed.displayTitle)
             return true
         } catch {
-            logger.error("ListenBrainz pin failed: \(error.localizedDescription, privacy: .public)")
+            logger.error("ListenBrainz pin failed: \(Self.kind(of: error), privacy: .public) \(error.localizedDescription, privacy: .private)")
             listenActionStatus = AppLocalization.localizedStringWithFormat(AppLocalization.string("Could not pin %@"), seed.displayTitle)
+            noteRejectedToken(error)
             return false
         }
     }
@@ -730,12 +839,13 @@ public final class MobileListeningStore: ObservableObject {
         do {
             try await listenBrainz.unpinCurrentRecording()
             currentPin = nil
-            persistWidgetSnapshot()
+            updateWidgetSnapshot()
             listenActionStatus = AppLocalization.string("Current pin removed")
             return true
         } catch {
-            logger.error("ListenBrainz unpin failed: \(error.localizedDescription, privacy: .public)")
+            logger.error("ListenBrainz unpin failed: \(Self.kind(of: error), privacy: .public) \(error.localizedDescription, privacy: .private)")
             listenActionStatus = AppLocalization.string("Could not remove current pin")
+            noteRejectedToken(error)
             return false
         }
     }
@@ -765,10 +875,17 @@ public final class MobileListeningStore: ObservableObject {
             return
         }
 
-        logger.info("ListenBrainz mobile stats refresh started for user \(username, privacy: .public)")
+        logger.info("ListenBrainz mobile stats refresh started for user \(username, privacy: .private)")
+        let session = session
+        statsRequest += 1
+        let request = statsRequest
         isRefreshingStats = true
         statsStatus = AppLocalization.localizedStringWithFormat(AppLocalization.string("Loading %@ stats"), range.title.lowercased())
-        defer { isRefreshingStats = false }
+        defer {
+            if request == statsRequest {
+                isRefreshingStats = false
+            }
+        }
 
         do {
             let snapshot = try await listenBrainz.fetchStatsSnapshot(
@@ -776,12 +893,16 @@ public final class MobileListeningStore: ObservableObject {
                 range: ListenBrainzStatsRange(mobile: range),
                 count: 8
             )
+            // A slower request for another range must not replace this one.
+            guard session == self.session, request == statsRequest else { return }
             statsSnapshot = MobileStatsSnapshot(snapshot: snapshot, range: range)
             statsStatus = AppLocalization.localizedStringWithFormat(AppLocalization.string("Loaded %@ stats"), range.title.lowercased())
             logger.info("ListenBrainz mobile stats refresh succeeded with \(self.statsSnapshot?.topArtists.count ?? 0, privacy: .public) artists")
         } catch {
-            logger.error("ListenBrainz mobile stats refresh failed: \(error.localizedDescription, privacy: .public)")
+            logger.error("ListenBrainz mobile stats refresh failed: \(Self.kind(of: error), privacy: .public) \(error.localizedDescription, privacy: .private)")
+            guard session == self.session, request == statsRequest else { return }
             statsStatus = AppLocalization.localizedStringWithFormat(AppLocalization.string("Failed to load stats: %@"), error.localizedDescription)
+            noteRejectedToken(error)
         }
     }
 
@@ -792,7 +913,8 @@ public final class MobileListeningStore: ObservableObject {
             return
         }
 
-        logger.info("ListenBrainz mobile recommendations refresh started for user \(username, privacy: .public)")
+        logger.info("ListenBrainz mobile recommendations refresh started for user \(username, privacy: .private)")
+        let session = session
         isRefreshingRecommendations = true
         recommendationsStatus = AppLocalization.string("Loading recommendations")
         defer { isRefreshingRecommendations = false }
@@ -803,22 +925,29 @@ public final class MobileListeningStore: ObservableObject {
                 count: 12,
                 offset: 0
             )
+            guard session == self.session else { return }
             recommendedRecordings = recommendations.map(MobileRecommendedRecording.init(recommendation:))
+            hasLoadedRecommendations = true
             recommendationsStatus = recommendedRecordings.isEmpty
                 ? AppLocalization.string("No recommendations returned")
                 : AppLocalization.localizedStringWithFormat(AppLocalization.string("%d recommendations loaded"), recommendedRecordings.count)
-            persistWidgetSnapshot()
+            updateWidgetSnapshot()
             logger.info("ListenBrainz mobile recommendations refresh succeeded with \(self.recommendedRecordings.count, privacy: .public) recordings")
         } catch {
-            logger.error("ListenBrainz mobile recommendations refresh failed: \(error.localizedDescription, privacy: .public)")
+            logger.error("ListenBrainz mobile recommendations refresh failed: \(Self.kind(of: error), privacy: .public) \(error.localizedDescription, privacy: .private)")
+            guard session == self.session else { return }
             recommendationsStatus = AppLocalization.localizedStringWithFormat(AppLocalization.string("Failed to load recommendations: %@"), error.localizedDescription)
-            persistWidgetSnapshot()
+            noteRejectedToken(error)
+            updateWidgetSnapshot()
         }
     }
 
     public func searchDiscovery(query: String, scope: MobileDiscoverySearchScope) async {
         let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        searchRequest += 1
+        let request = searchRequest
         guard !trimmed.isEmpty else {
+            isSearching = false
             searchResults = []
             searchStatus = AppLocalization.string("Search MusicBrainz for songs, artists, and releases")
             return
@@ -827,7 +956,11 @@ public final class MobileListeningStore: ObservableObject {
         logger.info("Mobile discovery search started for scope \(scope.rawValue, privacy: .public)")
         isSearching = true
         searchStatus = AppLocalization.localizedStringWithFormat(AppLocalization.string("Searching %@"), trimmed)
-        defer { isSearching = false }
+        defer {
+            if request == searchRequest {
+                isSearching = false
+            }
+        }
 
         do {
             let results = try await openMetadata.search(
@@ -835,19 +968,21 @@ public final class MobileListeningStore: ObservableObject {
                 kind: OpenMusicSearchKind(scope: scope),
                 limit: 15
             )
+            guard request == searchRequest else { return }
             searchResults = results.map { MobileDiscoverySearchResult(result: $0, scope: scope) }
             searchStatus = searchResults.isEmpty
                 ? AppLocalization.string("No open music results found")
                 : AppLocalization.localizedStringWithFormat(AppLocalization.string("%d open music results found"), searchResults.count)
         } catch {
-            logger.error("Mobile discovery search failed: \(error.localizedDescription, privacy: .public)")
+            logger.error("Mobile discovery search failed: \(Self.kind(of: error), privacy: .public) \(error.localizedDescription, privacy: .private)")
+            guard request == searchRequest else { return }
             searchResults = []
             searchStatus = AppLocalization.localizedStringWithFormat(AppLocalization.string("Search failed: %@"), error.localizedDescription)
         }
     }
 
     public func loadDetail(for seed: MobileMusicDetailSeed) async throws -> MobileMusicDetail {
-        logger.info("Mobile open metadata detail started for \(seed.displayTitle, privacy: .public)")
+        logger.info("Mobile open metadata detail started for \(seed.displayTitle, privacy: .private)")
         let details = try await openMetadata.lookup(
             track: seed.kind == .track ? seed.trackName : nil,
             artist: seed.artistName,
@@ -898,7 +1033,7 @@ public final class MobileListeningStore: ObservableObject {
             }
         }
         guard !Task.isCancelled else { return }
-        persistWidgetSnapshot()
+        updateWidgetSnapshot()
     }
 
     func waitForArtworkHydration() async {
@@ -925,7 +1060,8 @@ public final class MobileListeningStore: ObservableObject {
             return
         }
 
-        logger.info("Mobile radio refresh started for user \(username, privacy: .public)")
+        logger.info("Mobile radio refresh started for user \(username, privacy: .private)")
+        let session = session
         isRefreshingRadio = true
         radioStatus = seed.map {
             AppLocalization.localizedStringWithFormat(AppLocalization.string("Loading %@ radio"), $0.artistName)
@@ -952,6 +1088,7 @@ public final class MobileListeningStore: ObservableObject {
             }
 
             let resolvedRecommendations = try await recommendations
+            guard session == self.session else { return }
             radioQueue = resolvedRecommendations.map(MobileRadioQueueItem.init(recommendation:))
             radioArtists = similarArtists.map(MobileRadioArtist.init(artist:))
             radioStatus = seed.map {
@@ -966,10 +1103,12 @@ public final class MobileListeningStore: ObservableObject {
                 radioQueue.count
             )
         } catch {
-            logger.error("Mobile radio refresh failed: \(error.localizedDescription, privacy: .public)")
+            logger.error("Mobile radio refresh failed: \(Self.kind(of: error), privacy: .public) \(error.localizedDescription, privacy: .private)")
+            guard session == self.session else { return }
             radioQueue = []
             radioArtists = []
             radioStatus = AppLocalization.localizedStringWithFormat(AppLocalization.string("Radio failed: %@"), error.localizedDescription)
+            noteRejectedToken(error)
         }
     }
 
@@ -980,7 +1119,8 @@ public final class MobileListeningStore: ObservableObject {
             return
         }
 
-        logger.info("ListenBrainz mobile social refresh started for user \(username, privacy: .public)")
+        logger.info("ListenBrainz mobile social refresh started for user \(username, privacy: .private)")
+        let session = session
         isRefreshingSocial = true
         socialStatus = AppLocalization.string("Loading social activity")
         defer { isRefreshingSocial = false }
@@ -1006,6 +1146,7 @@ public final class MobileListeningStore: ObservableObject {
                 usernames: neighbors,
                 countPerUser: 2
             )
+            guard session == self.session else { return }
 
             socialSnapshot = MobileSocialSnapshot(
                 followers: resolvedFollowers,
@@ -1022,19 +1163,29 @@ public final class MobileListeningStore: ObservableObject {
             )
             logger.info("ListenBrainz mobile social refresh succeeded with \(listens.count, privacy: .public) neighbor listens")
         } catch {
-            logger.error("ListenBrainz mobile social refresh failed: \(error.localizedDescription, privacy: .public)")
+            logger.error("ListenBrainz mobile social refresh failed: \(Self.kind(of: error), privacy: .public) \(error.localizedDescription, privacy: .private)")
+            guard session == self.session else { return }
             socialStatus = AppLocalization.localizedStringWithFormat(AppLocalization.string("Failed to load social activity: %@"), error.localizedDescription)
+            noteRejectedToken(error)
         }
     }
 
-    public func submitScrobble(_ candidate: MobileScrobbleCandidate) async throws {
-        guard case .connected = connectionState else {
-            logger.warning("Mobile scrobble rejected because ListenBrainz is disconnected")
+    /// - Parameter account: The account the listen belongs to. Nothing is sent
+    ///   when another one is connected.
+    public func submitScrobble(_ candidate: MobileScrobbleCandidate, for account: String? = nil) async throws {
+        guard case let .connected(username) = connectionState,
+              account == nil || account?.caseInsensitiveCompare(username) == .orderedSame else {
+            logger.warning("Mobile scrobble rejected because its ListenBrainz account is not connected")
             throw MobileListeningError.listenBrainzDisconnected
+        }
+        // ListenBrainz allows for clock differences, but a later date is a slip.
+        guard candidate.listenedAt <= Date().addingTimeInterval(60) else {
+            throw MobileListeningError.futureListen
         }
 
         logger.info("Mobile scrobble submit started from source \(candidate.source, privacy: .public)")
-        let startedAt = approximateStartDate(listenedAt: candidate.listenedAt, duration: candidate.duration)
+        let startedAt = candidate.startedAt
+            ?? approximateStartDate(listenedAt: candidate.listenedAt, duration: candidate.duration)
         let track = Track(
             title: candidate.title,
             artist: candidate.artist,
@@ -1044,9 +1195,63 @@ public final class MobileListeningStore: ObservableObject {
             sourceApp: candidate.source,
             sourceMetadata: candidate.sourceMetadata.map(TrackSourceMetadata.init(mobile:))
         )
-        try await listenBrainz.submitListen(track)
-        persistWidgetSnapshot()
+        let session = session
+        do {
+            try await listenBrainz.submitListenReportingFailure(track)
+        } catch {
+            let failure = error as? ListenBrainzRequestFailure
+            let error = failure?.error ?? error
+            logger.error("Mobile scrobble submit failed: \(Self.kind(of: error), privacy: .public) \(error.localizedDescription, privacy: .private)")
+            if session == self.session {
+                noteRejectedToken(error)
+            }
+            if failure?.isPermanentRejection == true {
+                throw MobileListeningError.listenRefused(error.localizedDescription)
+            }
+            throw error
+        }
+        updateWidgetSnapshot()
         logger.info("Mobile scrobble submit succeeded from source \(candidate.source, privacy: .public)")
+    }
+
+    /// The account's latest listens, reaching back to `date` if ListenBrainz
+    /// returns enough of them. `completeSince` says how far they really go.
+    public func submittedHistory(since date: Date, for account: String) async throws -> MobileSubmittedHistory {
+        guard case let .connected(username) = connectionState,
+              account.caseInsensitiveCompare(username) == .orderedSame else {
+            throw MobileListeningError.listenBrainzDisconnected
+        }
+
+        func fetch(count: Int) async throws -> MobileSubmittedHistory {
+            let listens = try await listenBrainz.fetchRecentListens(username: username, count: count)
+            // Fewer than requested means there are no older ones.
+            let completeSince = listens.count < count
+                ? Date.distantPast
+                : listens.compactMap(\.listenedAt).min()?.addingTimeInterval(1) ?? .distantFuture
+            return MobileSubmittedHistory(
+                listens: listens.map(MobileListenSummary.init(listen:)),
+                completeSince: completeSince
+            )
+        }
+
+        let recent = try await fetch(count: 100)
+        // 1000 is the most ListenBrainz returns at once.
+        return recent.completeSince <= date ? recent : try await fetch(count: 1000)
+    }
+
+    /// The account's listens that started within `period`, for a play older than
+    /// what `submittedHistory(since:for:)` returns.
+    public func submittedHistory(during period: ClosedRange<Date>, for account: String) async throws -> MobileSubmittedHistory {
+        guard case let .connected(username) = connectionState,
+              account.caseInsensitiveCompare(username) == .orderedSame else {
+            throw MobileListeningError.listenBrainzDisconnected
+        }
+        let count = 1000
+        let listens = try await listenBrainz.fetchListens(username: username, during: period, count: count)
+        return MobileSubmittedHistory(
+            listens: listens.map(MobileListenSummary.init(listen:)),
+            completeSince: listens.count < count ? period.lowerBound : .distantFuture
+        )
     }
 
     public var radioSeeds: [MobileRadioSeed] {
@@ -1117,7 +1322,9 @@ public final class MobileListeningStore: ObservableObject {
                     releaseName: $0.releaseName
                 )
             },
-            pendingCount: MobilePendingScrobbleStore().load().count,
+            pendingCount: ((try? pendingScrobbleStore.load()) ?? [])
+                .filter { $0.belongs(to: configuredUsername) }
+                .count,
             updatedAt: updatedAt
         )
     }
@@ -1127,8 +1334,28 @@ public final class MobileListeningStore: ObservableObject {
         return trimmed?.isEmpty == false ? trimmed : nil
     }
 
-    private func persistWidgetSnapshot() {
-        widgetSnapshotStore.save(widgetSnapshot())
+    /// Saves what the widgets show. Parts this store has not loaded yet, right
+    /// after launch or in a shortcut, keep the values saved earlier.
+    public func updateWidgetSnapshot() {
+        let current = widgetSnapshot(updatedAt: listensLoadedAt ?? .distantPast)
+        let saved = widgetSnapshotStore.load()
+        guard connectionState != .disconnected, saved.username == current.username else {
+            widgetSnapshotStore.save(current)
+            return
+        }
+
+        widgetSnapshotStore.save(
+            MobileWidgetSnapshot(
+                connectionStatus: current.connectionStatus,
+                connectionState: current.connectionState,
+                username: current.username,
+                recentListen: listensLoadedAt == nil ? saved.recentListen : current.recentListen,
+                currentPin: listensLoadedAt == nil ? saved.currentPin : current.currentPin,
+                recommendation: hasLoadedRecommendations ? current.recommendation : saved.recommendation,
+                pendingCount: current.pendingCount,
+                updatedAt: listensLoadedAt ?? saved.updatedAt
+            )
+        )
     }
 
     private func approximateStartDate(listenedAt: Date, duration: TimeInterval) -> Date {
@@ -1174,8 +1401,9 @@ public final class MobileListeningStore: ObservableObject {
                 : AppLocalization.localizedStringWithFormat(AppLocalization.string("Unloved %@"), seed.displayTitle)
             return true
         } catch {
-            logger.error("ListenBrainz feedback failed: \(error.localizedDescription, privacy: .public)")
+            logger.error("ListenBrainz feedback failed: \(Self.kind(of: error), privacy: .public) \(error.localizedDescription, privacy: .private)")
             listenActionStatus = AppLocalization.localizedStringWithFormat(AppLocalization.string("Could not update %@"), seed.displayTitle)
+            noteRejectedToken(error)
             return false
         }
     }
@@ -1195,11 +1423,22 @@ public final class MobileListeningStore: ObservableObject {
 
 public enum MobileListeningError: LocalizedError, Equatable {
     case listenBrainzDisconnected
+    /// The listen is older than the history ListenBrainz returns.
+    case historyUnavailable
+    case futureListen
+    /// ListenBrainz will never accept this listen. Carries its explanation.
+    case listenRefused(String)
 
     public var errorDescription: String? {
         switch self {
         case .listenBrainzDisconnected:
             return AppLocalization.string("Connect ListenBrainz before submitting listens.")
+        case .historyUnavailable:
+            return AppLocalization.string("Could not check whether ListenBrainz already has this listen.")
+        case .futureListen:
+            return AppLocalization.string("The listening time is in the future.")
+        case let .listenRefused(message):
+            return message
         }
     }
 }
@@ -1398,7 +1637,8 @@ private extension MobileDiscoverySearchResult {
             kind: seedKind,
             trackName: result.kind == .recording ? result.title : nil,
             artistName: result.kind == .artist ? result.title : (result.subtitle ?? AppLocalization.string("Unknown artist")),
-            releaseName: result.kind == .release ? result.title : result.detail,
+            // An artist's detail is a type and country, not a release.
+            releaseName: result.kind == .release ? result.title : (result.kind == .recording ? result.detail : nil),
             recordingMBID: result.recordingMBID,
             artistMBID: result.artistMBID,
             releaseMBID: result.releaseMBID,

@@ -1,13 +1,17 @@
 import ListenScrobblerCore
 import SwiftUI
+import WidgetKit
 
 struct MobileListensView: View {
     @EnvironmentObject private var listeningStore: MobileListeningStore
     let openManualScrobble: () -> Void
     @State private var listenPendingDeletion: MobileListenSummary?
+    @State private var actionError: String?
 
     var body: some View {
-        List {
+        // Asks the Keychain, so once for the whole list and not for each row.
+        let hasToken = listeningStore.hasStoredToken
+        return List {
             if listeningStore.recentListens.isEmpty {
                 ContentUnavailableView(
                     "No listens loaded",
@@ -38,28 +42,27 @@ struct MobileListensView: View {
                     }
                     .swipeActions(edge: .leading, allowsFullSwipe: false) {
                         Button {
-                            Task { _ = await listeningStore.loveListen(listen) }
+                            perform { await listeningStore.loveListen(listen) }
                         } label: {
                             Label("Love", systemImage: "heart.fill")
                         }
                         .tint(.pink)
-                        .disabled(!canSendFeedback(listen))
+                        .disabled(!canSendFeedback(listen, hasToken: hasToken))
 
                         Button {
-                            Task { _ = await listeningStore.unloveListen(listen) }
+                            perform { await listeningStore.unloveListen(listen) }
                         } label: {
                             Label("Unlove", systemImage: "heart.slash")
                         }
                         .tint(.gray)
-                        .disabled(!canSendFeedback(listen))
+                        .disabled(!canSendFeedback(listen, hasToken: hasToken))
 
                         Button {
-                            Task {
+                            perform {
                                 if listeningStore.isCurrentPin(listen) {
-                                    _ = await listeningStore.unpinCurrent()
-                                } else {
-                                    _ = await listeningStore.pinListen(listen)
+                                    return await listeningStore.unpinCurrent()
                                 }
+                                return await listeningStore.pinListen(listen)
                             }
                         } label: {
                             if listeningStore.isCurrentPin(listen) {
@@ -69,7 +72,7 @@ struct MobileListensView: View {
                             }
                         }
                         .tint(.orange)
-                        .disabled(!canSendFeedback(listen))
+                        .disabled(!canSendFeedback(listen, hasToken: hasToken))
                     }
                     .swipeActions(edge: .trailing) {
                         Button(role: .destructive) {
@@ -90,7 +93,7 @@ struct MobileListensView: View {
                 } label: {
                     Image(systemName: "plus")
                 }
-                .disabled(!listeningStore.hasStoredToken)
+                .disabled(!hasToken)
                 .accessibilityLabel("Add Listen")
                 .accessibilityIdentifier("listens.add")
             }
@@ -103,7 +106,9 @@ struct MobileListensView: View {
         }
         .refreshable {
             await listeningStore.refresh()
+            WidgetCenter.shared.reloadAllTimelines()
         }
+        .mobileActionErrorAlert($actionError)
         .confirmationDialog(
             "Delete this ListenBrainz listen?",
             isPresented: Binding(
@@ -118,7 +123,7 @@ struct MobileListensView: View {
         ) {
             if let listen = listenPendingDeletion {
                 Button("Delete Listen", role: .destructive) {
-                    Task { _ = await listeningStore.deleteListen(listen) }
+                    perform { await listeningStore.deleteListen(listen) }
                 }
             }
             Button("Cancel", role: .cancel) {}
@@ -127,12 +132,22 @@ struct MobileListensView: View {
         }
     }
 
+    private func perform(_ action: @escaping () async -> Bool) {
+        Task {
+            if await action() {
+                WidgetCenter.shared.reloadAllTimelines()
+            } else {
+                actionError = listeningStore.listenActionStatus
+            }
+        }
+    }
+
     private func canDelete(_ listen: MobileListenSummary) -> Bool {
         listen.listenedAt != nil && listen.recordingMSID?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false
     }
 
-    private func canSendFeedback(_ listen: MobileListenSummary) -> Bool {
-        listeningStore.hasStoredToken &&
+    private func canSendFeedback(_ listen: MobileListenSummary, hasToken: Bool) -> Bool {
+        hasToken &&
             (listen.recordingMBID?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false ||
                 listen.recordingMSID?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false)
     }
@@ -149,6 +164,21 @@ struct MobileListensView: View {
             releaseMBID: listen.releaseMBID,
             artworkResolution: listen.artworkResolution
         )
+    }
+}
+
+extension View {
+    /// Tells the user that a listen action failed.
+    func mobileActionErrorAlert(_ message: Binding<String?>) -> some View {
+        alert(
+            Text(verbatim: message.wrappedValue ?? ""),
+            isPresented: Binding(
+                get: { message.wrappedValue != nil },
+                set: { if !$0 { message.wrappedValue = nil } }
+            )
+        ) {
+            Button("OK", role: .cancel) {}
+        }
     }
 }
 

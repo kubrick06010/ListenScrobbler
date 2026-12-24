@@ -143,6 +143,7 @@ func accountBadgeLabel(for normalizedType: String) -> String {
 
 struct ContentView: View {
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @EnvironmentObject private var scrobbleService: ScrobbleService
     @AppStorage("ui.detailInspectorWidth") private var detailInspectorWidth = 560.0
     @AppStorage("ui.socialInspectorWidth") private var socialInspectorWidth = 860.0
@@ -254,7 +255,7 @@ struct ContentView: View {
                             appModalScrim
                                 .ignoresSafeArea()
                                 .onTapGesture {
-                                    withAnimation(.easeInOut(duration: 0.22)) {
+                                    withAnimation(panelAnimation) {
                                         self.deepLinkTarget = nil
                                         scrobbleService.clearInspection()
                                     }
@@ -271,7 +272,7 @@ struct ContentView: View {
                                     VStack(alignment: .leading, spacing: 12) {
                                         HStack {
                                             Button {
-                                                withAnimation(.easeInOut(duration: 0.22)) {
+                                                withAnimation(panelAnimation) {
                                                     self.deepLinkTarget = nil
                                                     scrobbleService.clearInspection()
                                                 }
@@ -309,14 +310,14 @@ struct ContentView: View {
                                 }
                                 .transition(.move(edge: .trailing))
                             }
-                            .animation(.easeInOut(duration: 0.22), value: deepLinkTarget.id)
+                            .animation(panelAnimation, value: deepLinkTarget.id)
                         }
 
                         if let socialGraphTarget {
                             appModalScrim
                                 .ignoresSafeArea()
                                 .onTapGesture {
-                                    withAnimation(.easeInOut(duration: 0.22)) {
+                                    withAnimation(panelAnimation) {
                                         self.socialGraphTarget = nil
                                         self.selectedProfileURL = nil
                                     }
@@ -332,7 +333,7 @@ struct ContentView: View {
                                 VStack(alignment: .leading, spacing: 10) {
                                     HStack {
                                         Button {
-                                            withAnimation(.easeInOut(duration: 0.22)) {
+                                            withAnimation(panelAnimation) {
                                                 self.socialGraphTarget = nil
                                                 self.selectedProfileURL = nil
                                             }
@@ -364,7 +365,7 @@ struct ContentView: View {
                                     }
 
                                     if let selectedProfileURL {
-                                        ProfileWebView(url: selectedProfileURL)
+                                        ProfilePageView(url: selectedProfileURL)
                                             .frame(maxWidth: .infinity, maxHeight: .infinity)
                                             .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
                                             .overlay(
@@ -387,7 +388,7 @@ struct ContentView: View {
                                 }
                                 .transition(.move(edge: .trailing))
                             }
-                            .animation(.easeInOut(duration: 0.22), value: socialGraphTarget.id)
+                            .animation(panelAnimation, value: socialGraphTarget.id)
                         }
                     }
                 }
@@ -557,6 +558,10 @@ struct ContentView: View {
         colorScheme == .dark ? Color.black.opacity(0.28) : Color.white.opacity(0.78)
     }
 
+    private var panelAnimation: Animation? {
+        reduceMotion ? nil : .easeInOut(duration: 0.22)
+    }
+
     private var appModalScrim: Color {
         colorScheme == .dark ? Color.black.opacity(0.35) : Color.black.opacity(0.12)
     }
@@ -607,7 +612,7 @@ struct ContentView: View {
                 .frame(height: 16)
 
             if scrobbleService.scrobblingEnabled {
-                Label("Submissions on", systemImage: "waveform.badge.checkmark")
+                Label("Submissions on", systemImage: "checkmark.circle")
                     .foregroundStyle(.green)
                     .accessibilityLabel("Listening submissions enabled")
             } else {
@@ -637,7 +642,7 @@ struct ContentView: View {
     }
 
     private func openDeepLink(scrobble: CompatibilityRecentScrobble) {
-        withAnimation(.easeInOut(duration: 0.22)) {
+        withAnimation(panelAnimation) {
             deepLinkTarget = DeepLinkTarget(id: scrobble.id, scrobble: scrobble, kind: .track)
         }
         Task {
@@ -661,7 +666,7 @@ struct ContentView: View {
             recordingMbid: nil,
             recordingMsid: nil
         )
-        withAnimation(.easeInOut(duration: 0.22)) {
+        withAnimation(panelAnimation) {
             deepLinkTarget = DeepLinkTarget(
                 id: item.id,
                 scrobble: item,
@@ -687,7 +692,7 @@ struct ContentView: View {
             recordingMbid: nil,
             recordingMsid: nil
         )
-        withAnimation(.easeInOut(duration: 0.22)) {
+        withAnimation(panelAnimation) {
             deepLinkTarget = DeepLinkTarget(id: item.id, scrobble: item, kind: .album)
         }
         Task {
@@ -700,7 +705,7 @@ struct ContentView: View {
     }
 
     private func openSocialGraph(forUser user: String, profileURL: String?) {
-        withAnimation(.easeInOut(duration: 0.22)) {
+        withAnimation(panelAnimation) {
             deepLinkTarget = nil
             socialGraphTarget = SocialGraphTarget(
                 id: user.lowercased(),

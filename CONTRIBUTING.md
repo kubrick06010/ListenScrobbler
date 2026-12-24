@@ -17,6 +17,7 @@ Requirements:
 - macOS 13 or newer.
 - Xcode with the macOS SDK.
 - XcodeGen when regenerating `ListenScrobbler.xcodeproj` from `project.yml`.
+  CI checks that both match, using the version set in `.github/workflows/ci.yml`.
 
 Generate the project:
 

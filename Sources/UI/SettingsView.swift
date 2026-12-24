@@ -57,6 +57,7 @@ struct SettingsView: View {
     @State private var isOpenMusicOnboardingPresented = false
     @State private var isLanguageRestartPromptPresented = false
     @State private var hasLoadedInitialSettings = false
+    @State private var isConfirmingDisconnect = false
 
     var body: some View {
         NavigationSplitView {
@@ -190,6 +191,12 @@ struct SettingsView: View {
                         .foregroundStyle(.secondary)
 
                     LabeledContent("Login Item", value: launchAtLoginController.statusDescription)
+
+                    if let lastError = launchAtLoginController.lastErrorMessage {
+                        Text(lastError)
+                            .font(.custom("Avenir Next Regular", size: 12))
+                            .foregroundStyle(.red)
+                    }
                 }
                 .font(.custom("Avenir Next Medium", size: 12))
                 .padding(.top, 2)
@@ -257,9 +264,22 @@ struct SettingsView: View {
                         ))
                     }
 
-                    Text(proxySettingsController.statusDescription)
+                    if proxySettingsController.settings.hasRequiredEndpoint {
+                        Text(proxySettingsController.statusDescription)
+                            .font(.custom("Avenir Next Regular", size: 12))
+                            .foregroundStyle(.secondary)
+                    } else {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Label {
+                                Text(proxySettingsController.statusDescription)
+                            } icon: {
+                                Image(systemName: "exclamationmark.triangle.fill")
+                            }
+                            Text("No requests are sent until the proxy has a host and port.")
+                        }
                         .font(.custom("Avenir Next Regular", size: 12))
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(.red)
+                    }
                 }
                 .textFieldStyle(.roundedBorder)
                 .font(.custom("Avenir Next Medium", size: 12))
@@ -286,7 +306,7 @@ struct SettingsView: View {
 
             GroupBox("Connection") {
                 VStack(alignment: .leading, spacing: 12) {
-                    Toggle("Enable ListenBrainz", isOn: $listenBrainzEnabled)
+                    Toggle("Enable ListenBrainz", isOn: appliedOnChange($listenBrainzEnabled))
 
                     SecureField("User token", text: $listenBrainzToken)
                     TextField("API base URL", text: $listenBrainzBaseURL)
@@ -303,13 +323,25 @@ struct SettingsView: View {
                         .buttonStyle(.bordered)
 
                         Button(role: .destructive) {
-                            scrobbleService.disconnectListenBrainz()
-                            listenBrainzToken = ""
-                            reloadListenBrainzForm()
+                            isConfirmingDisconnect = true
                         } label: {
                             Text("Disconnect")
                         }
                         .buttonStyle(.bordered)
+                        .confirmationDialog(
+                            "Disconnect ListenBrainz?",
+                            isPresented: $isConfirmingDisconnect,
+                            titleVisibility: .visible
+                        ) {
+                            Button("Disconnect", role: .destructive) {
+                                scrobbleService.disconnectListenBrainz()
+                                listenBrainzToken = ""
+                                reloadListenBrainzForm()
+                            }
+                            Button("Cancel", role: .cancel) {}
+                        } message: {
+                            Text("The saved token will be removed from this Mac. Pending listens stay in the queue.")
+                        }
                     }
 
                     LabeledContent("Status", value: scrobbleService.listenBrainzStatus)
@@ -329,8 +361,8 @@ struct SettingsView: View {
 
             GroupBox("Submissions") {
                 VStack(alignment: .leading, spacing: 12) {
-                    Toggle("Send now playing", isOn: $listenBrainzSubmitNowPlaying)
-                    Toggle("Submit completed listens", isOn: $listenBrainzSubmitListens)
+                    Toggle("Send now playing", isOn: appliedOnChange($listenBrainzSubmitNowPlaying))
+                    Toggle("Submit completed listens", isOn: appliedOnChange($listenBrainzSubmitListens))
 
                     Text("ListenBrainz is the primary destination for now playing, completed listens, charts, and open social discovery.")
                         .font(.custom("Avenir Next Regular", size: 12))
@@ -366,14 +398,6 @@ struct SettingsView: View {
                 .font(.custom("Avenir Next Medium", size: 12))
                 .padding(.top, 2)
             }
-
-            if let lastError = launchAtLoginController.lastErrorMessage {
-                GroupBox("Warnings") {
-                    Text(lastError)
-                        .font(.custom("Avenir Next Regular", size: 12))
-                        .foregroundStyle(.red)
-                }
-            }
         }
     }
 
@@ -392,6 +416,26 @@ struct SettingsView: View {
         listenBrainzSubmitNowPlaying = scrobbleService.listenBrainzSubmitNowPlaying
         listenBrainzSubmitListens = scrobbleService.listenBrainzSubmitListens
         listenBrainzBaseURL = scrobbleService.listenBrainzBaseURL.absoluteString
+    }
+
+    /// Applies a switch as soon as the user changes it. The token and the base
+    /// URL may be half typed, so those still wait for Save.
+    private func appliedOnChange(_ value: Binding<Bool>) -> Binding<Bool> {
+        Binding(
+            get: { value.wrappedValue },
+            set: { newValue in
+                value.wrappedValue = newValue
+                Task {
+                    await scrobbleService.configureListenBrainz(
+                        token: nil,
+                        baseURL: scrobbleService.listenBrainzBaseURL,
+                        isEnabled: listenBrainzEnabled,
+                        submitNowPlaying: listenBrainzSubmitNowPlaying,
+                        submitListens: listenBrainzSubmitListens
+                    )
+                }
+            }
+        )
     }
 
     private func saveListenBrainzSettings(validate: Bool) async {

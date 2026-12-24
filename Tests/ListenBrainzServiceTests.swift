@@ -41,6 +41,191 @@ final class ListenBrainzServiceTests: XCTestCase {
         }
     }
 
+    func testUnauthorizedResponseWithJSONBodyIsAnInvalidToken() async {
+        // Given the body ListenBrainz really sends with a 401.
+        let service = makeService(tokenStore: TestListenBrainzTokenStore(token: "expired")) { request in
+            let response = HTTPURLResponse(url: request.url!, statusCode: 401, httpVersion: nil, headerFields: nil)!
+            return (response, Data(#"{"code":401,"error":"Invalid authorization token."}"#.utf8))
+        }
+
+        // Then validating and submitting both report the typed error.
+        await XCTAssertThrowsErrorAsync(try await service.validate()) { error in
+            XCTAssertEqual(error as? ListenBrainzError, .invalidToken)
+        }
+        await XCTAssertThrowsErrorAsync(try await service.submitListen(.preview)) { error in
+            XCTAssertEqual(error as? ListenBrainzError, .invalidToken)
+        }
+    }
+
+    func testOtherClientErrorsKeepTheServerMessage() async {
+        let service = makeService(tokenStore: TestListenBrainzTokenStore(token: "token")) { request in
+            let response = HTTPURLResponse(url: request.url!, statusCode: 400, httpVersion: nil, headerFields: nil)!
+            return (response, Data(#"{"code":400,"error":"Invalid JSON document submitted."}"#.utf8))
+        }
+
+        await XCTAssertThrowsErrorAsync(try await service.submitListen(.preview)) { error in
+            XCTAssertEqual(error as? ListenBrainzError, .api(message: "Invalid JSON document submitted."))
+        }
+    }
+
+    func testSubmissionFailureTellsAPermanentRejectionFromATemporaryOne() async {
+        let cases: [(status: Int, headers: [String: String], body: String, expected: ListenBrainzRequestFailure)] = [
+            (400, [:], #"{"code":400,"error":"Listen is invalid."}"#, ListenBrainzRequestFailure(
+                error: .api(message: "Listen is invalid."), statusCode: 400, isPermanentRejection: true
+            )),
+            // Not ListenBrainz's own answer, so the listen may still be fine.
+            (400, [:], "<html>Proxy error</html>", ListenBrainzRequestFailure(
+                error: .api(message: "ListenBrainz returned HTTP 400."), statusCode: 400
+            )),
+            (401, [:], #"{"code":401,"error":"Invalid authorization token."}"#, ListenBrainzRequestFailure(
+                error: .invalidToken, statusCode: 401
+            )),
+            (503, ["Retry-After": "120"], "", ListenBrainzRequestFailure(
+                error: .api(message: "ListenBrainz returned HTTP 503."), statusCode: 503, retryAfter: 120
+            )),
+            (429, ["Retry-After": "120"], "", ListenBrainzRequestFailure(
+                error: .rateLimited(retryAfter: 120), statusCode: 429, retryAfter: 120
+            )),
+            (429, ["X-RateLimit-Reset-In": "7"], "", ListenBrainzRequestFailure(
+                error: .rateLimited(retryAfter: 7), statusCode: 429, retryAfter: 7
+            )),
+            (429, ["Retry-After": "1e300"], "", ListenBrainzRequestFailure(
+                error: .rateLimited(retryAfter: 3600), statusCode: 429, retryAfter: 3600
+            )),
+            // Waiting for these used to crash.
+            (429, ["Retry-After": "-1"], "", ListenBrainzRequestFailure(
+                error: .rateLimited(retryAfter: nil), statusCode: 429
+            )),
+            (429, ["Retry-After": "nan"], "", ListenBrainzRequestFailure(
+                error: .rateLimited(retryAfter: nil), statusCode: 429
+            ))
+        ]
+        for item in cases {
+            let service = makeService(tokenStore: TestListenBrainzTokenStore(token: "token")) { request in
+                let response = HTTPURLResponse(
+                    url: request.url!, statusCode: item.status, httpVersion: nil, headerFields: item.headers
+                )!
+                return (response, Data(item.body.utf8))
+            }
+
+            await XCTAssertThrowsErrorAsync(try await service.submitListenReportingFailure(.preview)) { error in
+                XCTAssertEqual(error as? ListenBrainzRequestFailure, item.expected)
+            }
+            await XCTAssertThrowsErrorAsync(try await service.submitListen(.preview)) { error in
+                XCTAssertEqual(error as? ListenBrainzError, item.expected.error, "The original API keeps its errors.")
+            }
+        }
+    }
+
+    func testSubmissionFailureWithoutAResponseHasNoStatusCode() async {
+        let service = makeService(tokenStore: TestListenBrainzTokenStore(token: "token")) { _ in
+            throw URLError(.notConnectedToInternet)
+        }
+
+        await XCTAssertThrowsErrorAsync(try await service.submitListenReportingFailure(.preview)) { error in
+            let failure = error as? ListenBrainzRequestFailure
+            XCTAssertNotNil(failure)
+            XCTAssertNil(failure?.statusCode)
+            XCTAssertEqual(failure?.isPermanentRejection, false)
+        }
+    }
+
+    func testLongRateLimitIsLeftToTheCallerInsteadOfHoldingTheRequest() async {
+        let service = makeService(tokenStore: TestListenBrainzTokenStore(token: "token")) { request in
+            let response = HTTPURLResponse(
+                url: request.url!, statusCode: 429, httpVersion: nil, headerFields: ["Retry-After": "3600"]
+            )!
+            return (response, Data())
+        }
+
+        await XCTAssertThrowsErrorAsync(try await service.submitListen(.preview)) { error in
+            XCTAssertEqual(error as? ListenBrainzError, .rateLimited(retryAfter: 3600))
+        }
+        XCTAssertEqual(ListenBrainzURLProtocol.requests.count, 1)
+    }
+
+    func testCancelledRequestsThrowCancellationInsteadOfAFailure() async {
+        let service = makeService(tokenStore: TestListenBrainzTokenStore(token: "token")) { _ in
+            throw URLError(.cancelled)
+        }
+
+        await XCTAssertThrowsErrorAsync(try await service.validate()) { XCTAssertTrue($0 is CancellationError) }
+        await XCTAssertThrowsErrorAsync(try await service.fetchRecentListens(username: "tester")) {
+            XCTAssertTrue($0 is CancellationError)
+        }
+        await XCTAssertThrowsErrorAsync(try await service.submitListen(.preview)) {
+            XCTAssertTrue($0 is CancellationError, "A cancelled submission must not look like a sent listen.")
+        }
+        await XCTAssertThrowsErrorAsync(try await service.submitListenReportingFailure(.preview)) {
+            XCTAssertTrue($0 is CancellationError)
+        }
+        XCTAssertEqual(ListenBrainzURLProtocol.requests.count, 4, "A cancelled request must not be retried.")
+    }
+
+    func testListensOfAPeriodAreAskedForWithBothLimits() async throws {
+        var asked: URL?
+        let service = makeService(tokenStore: TestListenBrainzTokenStore(token: nil)) { request in
+            asked = request.url
+            return (HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!,
+                    Data(#"{"payload":{"count":0,"listens":[]}}"#.utf8))
+        }
+        let period = Date(timeIntervalSince1970: 1_000)...Date(timeIntervalSince1970: 2_000)
+        let listens = try await service.fetchListens(username: "alice", during: period, count: 1000)
+        XCTAssertTrue(listens.isEmpty)
+        XCTAssertEqual(asked?.query, "count=1000&min_ts=999&max_ts=2001")
+    }
+
+    func testUnreachableHTTPProxyIsReportedInWords() async {
+        let service = makeService(tokenStore: TestListenBrainzTokenStore(token: "token")) { _ in
+            throw NSError(domain: kCFErrorDomainCFNetwork as String, code: 310)
+        }
+
+        await XCTAssertThrowsErrorAsync(try await service.submitListen(.preview)) { error in
+            XCTAssertEqual(
+                error as? ListenBrainzError,
+                .transport(message: AppLocalization.string("Could not connect through the configured proxy."))
+            )
+        }
+    }
+
+    func testRecentListensFallBackToTheIdentifiersListenBrainzMatched() async throws {
+        let service = makeService(tokenStore: TestListenBrainzTokenStore(token: "token")) { request in
+            let response = HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!
+            return (response, try self.fixtureData(named: "user-listens"))
+        }
+
+        let listens = try await service.fetchRecentListens(username: "tester")
+
+        XCTAssertEqual(listens.map(\.recordingMBID), ["mapped-recording", "sent-recording", nil])
+        XCTAssertEqual(listens.map(\.releaseMBID), ["mapped-release", nil, nil])
+        XCTAssertEqual(listens.map(\.artistMBID), ["mapped-artist", "mapped-artist", nil])
+        XCTAssertEqual(listens.map(\.recordingMSID), ["msid-top-level", "msid-additional-info", nil])
+    }
+
+    func testSubmittingWithoutTokenFailsInsteadOfDroppingTheListen() async {
+        let service = makeService(tokenStore: TestListenBrainzTokenStore(token: nil)) { _ in
+            XCTFail("Network should not be called without a token")
+            throw URLError(.badURL)
+        }
+
+        await XCTAssertThrowsErrorAsync(try await service.submitListen(.preview)) { error in
+            XCTAssertEqual(error as? ListenBrainzError, .missingToken)
+        }
+    }
+
+    func testSubmissionClientVersionComesFromTheAppBundle() {
+        XCTAssertEqual(
+            ListenBrainzService.submissionClientVersion(infoDictionary: ["CFBundleShortVersionString": "9.8.7"]),
+            "9.8.7"
+        )
+        XCTAssertEqual(ListenBrainzService.submissionClientVersion(infoDictionary: nil), "unknown")
+        XCTAssertEqual(
+            ListenBrainzService.submissionClientVersion(),
+            Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String,
+            "Listens must carry the version of the app that sends them."
+        )
+    }
+
     func testFileTokenStorePersistsWithoutKeychain() throws {
         let tempRoot = FileManager.default.temporaryDirectory
             .appendingPathComponent("ListenScrobblerTokenStoreTests-\(UUID().uuidString)", isDirectory: true)
@@ -75,7 +260,19 @@ final class ListenBrainzServiceTests: XCTestCase {
         let store = ListenBrainzTokenStore(fileManager: .default, appSupportRoot: tempRoot)
 
         XCTAssertEqual(try store.readToken(), "legacy-token")
+
+        // Disconnecting has to survive the next launch, without touching the
+        // folder of the earlier app.
+        try store.deleteToken()
+        let nextLaunch = ListenBrainzTokenStore(fileManager: .default, appSupportRoot: tempRoot)
+        XCTAssertNil(try nextLaunch.readToken())
         XCTAssertTrue(FileManager.default.fileExists(atPath: legacyTokenURL.path))
+
+        try nextLaunch.saveToken("new-token")
+        XCTAssertEqual(
+            try ListenBrainzTokenStore(fileManager: .default, appSupportRoot: tempRoot).readToken(),
+            "new-token"
+        )
     }
 
     func testSubmitListenUsesListenScrobblerClientMetadata() async throws {
@@ -743,6 +940,34 @@ final class ListenBrainzServiceTests: XCTestCase {
         XCTAssertEqual(compatibility.sharedArtists.first?.otherListenCount, 17)
     }
 
+    func testCompatibilitySurvivesArtistsThatRepeatOnceNormalized() async throws {
+        let service = makeService(tokenStore: TestListenBrainzTokenStore(token: "token")) { request in
+            let response = HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!
+            guard request.url!.path.hasSuffix("artists") else {
+                return (response, try self.fixtureData(named: "similarity-openapi"))
+            }
+            return (response, Data(#"{"payload":{"artists":[{"artist_name":"Foo","listen_count":3},{"artist_name":"Foo ","listen_count":1}]}}"#.utf8))
+        }
+
+        let result = try await service.fetchCompatibility(sourceUsername: "a", targetUsername: "b")
+
+        XCTAssertEqual(result.sharedArtists.map(\.yourListenCount), [3])
+    }
+
+    func testChangingSettingsWithoutATokenKeepsTheStoredOne() throws {
+        let service = makeService(tokenStore: TestListenBrainzTokenStore(token: "token")) { _ in
+            throw URLError(.badURL)
+        }
+        var settings = service.settings
+        settings.submitListens = false
+
+        try service.update(settings: settings, token: nil)
+
+        XCTAssertEqual(service.token, "token")
+        XCTAssertFalse(service.isReadyForListenSubmission)
+        XCTAssertTrue(service.isReadyForNowPlaying)
+    }
+
     func testRateLimitRetriesAndEventuallySucceeds() async throws {
         var attempts = 0
         let service = makeService(
@@ -783,6 +1008,11 @@ final class ListenBrainzServiceTests: XCTestCase {
             let json = try XCTUnwrap(JSONSerialization.jsonObject(with: body) as? [String: Any])
             let playlist = try XCTUnwrap(json["playlist"] as? [String: Any])
             XCTAssertEqual(playlist["title"] as? String, "ListenScrobbler Picks")
+            let extensions = try XCTUnwrap(playlist["extension"] as? [String: [String: Any]])
+            XCTAssertEqual(
+                extensions["https://musicbrainz.org/doc/jspf#playlist"]?["public"] as? Bool, false,
+                "ListenBrainz rejects a playlist without this field."
+            )
             let tracks = try XCTUnwrap(playlist["track"] as? [[String: Any]])
             XCTAssertEqual(tracks.count, 2)
             XCTAssertEqual(tracks.first?["identifier"] as? String, "https://musicbrainz.org/recording/mbid-1")
@@ -821,10 +1051,7 @@ final class ListenBrainzServiceTests: XCTestCase {
     }
 
     private func makeDefaults() -> UserDefaults {
-        let suiteName = "ListenScrobbler.ListenBrainzTests.\(UUID().uuidString)"
-        let defaults = UserDefaults(suiteName: suiteName)!
-        defaults.removePersistentDomain(forName: suiteName)
-        return defaults
+        InMemoryUserDefaults.make()
     }
 
     private static func additionalInfo(from request: URLRequest) throws -> [String: Any] {
@@ -855,7 +1082,12 @@ final class ListenBrainzServiceTests: XCTestCase {
         XCTAssertEqual(additional["duration_played"] as? Int, durationPlayed, file: file, line: line)
         XCTAssertEqual(additional["original_submission_client"] as? String, originalSubmissionClient, file: file, line: line)
         XCTAssertEqual(additional["submission_client"] as? String, "ListenScrobbler", file: file, line: line)
-        XCTAssertEqual(additional["submission_client_version"] as? String, "1.1.0", file: file, line: line)
+        XCTAssertEqual(
+            additional["submission_client_version"] as? String,
+            ListenBrainzService.submissionClientVersion(),
+            file: file,
+            line: line
+        )
     }
 
     private func fixtureData(named name: String) throws -> Data {

@@ -582,8 +582,258 @@ final class MusicBrainzServiceTests: XCTestCase {
         XCTAssertEqual(details.imageURL, "https://cover.example/large.jpg", "The resolved compilation release should provide cover art for the UI.")
     }
 
+    // MARK: - Rate limiting
+
+    func testServicesThatReachTheNetworkShareOneLimiter() {
+        XCTAssertTrue(MusicBrainzService().rateLimiter === MusicBrainzRateLimiter.shared)
+        XCTAssertTrue(
+            MusicBrainzService(sessionProvider: { .shared }).rateLimiter === MusicBrainzRateLimiter.shared
+        )
+        XCTAssertTrue(
+            MusicBrainzService(urlSession: URLSession(configuration: .ephemeral)).rateLimiter
+                === MusicBrainzRateLimiter.unthrottled,
+            "Tests with a mocked session must not wait between requests."
+        )
+    }
+
+    func testRequestsFromDifferentServicesAreSpacedOneSecondApart() async throws {
+        // Given two services, as when a screen or an app intent creates its own.
+        let clock = VirtualClock()
+        let limiter = clock.makeLimiter()
+        let first = makeService(rateLimiter: limiter, handler: Self.emptySearch)
+        let second = makeService(rateLimiter: limiter, handler: Self.emptySearch)
+
+        // When both search in quick succession.
+        _ = try await first.search(query: "Artist", kind: .artist)
+        _ = try await second.search(query: "Artist", kind: .artist)
+        _ = try await first.search(query: "Artist", kind: .artist)
+
+        // Then only the first request goes out at once.
+        XCTAssertEqual(clock.sleeps, [1, 1])
+        XCTAssertEqual(MusicBrainzURLProtocol.requests.count, 3)
+    }
+
+    func testNewestLookupIsServedBeforeOlderOnesAndDecorativeRequests() async throws {
+        // Given a used slot, and requests waiting in this order.
+        let clock = VirtualClock(advancesAutomatically: false)
+        let limiter = clock.makeLimiter()
+        try await limiter.waitForSlot()
+        let served = ServedNames()
+        var tasks: [Task<Void, Error>] = []
+        for (index, (name, rank)) in [("portrait", 0), ("history", 1), ("current", 2)].enumerated() {
+            tasks.append(Task {
+                try await MusicBrainzRateLimiter.$rank.withValue(UInt64(rank)) {
+                    try await limiter.waitForSlot()
+                }
+                served.append(name)
+            })
+            await waitUntil { await limiter.waitingRequestCount == index + 1 }
+        }
+
+        // When slots become available one at a time.
+        for count in 1...3 {
+            await clock.advanceToNextWakeUp()
+            await waitUntil { served.names.count == count }
+        }
+
+        // Then the track the user just started does not wait for the backlog.
+        XCTAssertEqual(served.names, ["current", "history", "portrait"])
+    }
+
+    func testCancelledLookupLeavesTheQueueAndDoesNotReturnPartialDetails() async throws {
+        // Given a lookup that is waiting because the slot has just been used.
+        let clock = VirtualClock(advancesAutomatically: false)
+        let limiter = clock.makeLimiter()
+        let service = makeService(rateLimiter: limiter, handler: Self.emptySearch)
+        try await limiter.waitForSlot()
+        let skipped = Task { try await service.lookup(track: "Skipped", artist: "Artist", release: "Album") }
+        await waitUntil { await limiter.waitingRequestCount == 3 }
+
+        // When the user skips the track.
+        skipped.cancel()
+
+        // Then it ends at once, without any time passing on the clock.
+        do {
+            _ = try await skipped.value
+            XCTFail("A cancelled lookup must not publish details for a skipped track.")
+        } catch {
+            XCTAssertTrue(error is CancellationError, "Callers ignore CancellationError only; got \(error).")
+        }
+        let waiting = await limiter.waitingRequestCount
+        XCTAssertEqual(waiting, 0)
+        XCTAssertTrue(MusicBrainzURLProtocol.requests.isEmpty)
+
+        // And the next track gets the very next slot.
+        let next = Task { try await limiter.waitForSlot() }
+        await waitUntil { await limiter.waitingRequestCount == 1 }
+        await clock.advanceToNextWakeUp()
+        try await next.value
+        XCTAssertEqual(clock.now, 1)
+    }
+
+    func testBusyServerIsRetriedAfterTheRequestedDelay() async throws {
+        // Given MusicBrainz answering 503 once, as it does under global load.
+        let clock = VirtualClock()
+        let service = makeService(rateLimiter: clock.makeLimiter()) { request in
+            MusicBrainzURLProtocol.requests.count == 1
+                ? (Self.response(for: request, status: 503, headers: ["Retry-After": "4"]), Data())
+                : (Self.response(for: request), Data(Self.artistPayload.utf8))
+        }
+
+        // When the user searches.
+        let results = try await service.search(query: "Artist", kind: .artist)
+
+        // Then the search succeeds, and the retry respected Retry-After.
+        XCTAssertFalse(results.isEmpty)
+        XCTAssertEqual(MusicBrainzURLProtocol.requests.count, 2)
+        XCTAssertEqual(clock.sleeps, [4])
+    }
+
+    func testRetriesOfABusyServerAreBounded() async throws {
+        let clock = VirtualClock()
+        let service = makeService(rateLimiter: clock.makeLimiter()) { request in
+            (Self.response(for: request, status: 503), Data())
+        }
+
+        do {
+            _ = try await service.search(query: "Artist", kind: .artist)
+            XCTFail("A server that stays busy must surface an error.")
+        } catch {
+            XCTAssertEqual(error as? MusicBrainzError, .api(message: "MusicBrainz returned HTTP 503."))
+        }
+
+        XCTAssertEqual(MusicBrainzURLProtocol.requests.count, 3)
+        XCTAssertEqual(clock.sleeps, [1, 2], "Without Retry-After the delay grows.")
+    }
+
+    func testLongServerPauseFailsAtOnceAndIsRespectedByLaterRequests() async throws {
+        // Given a server that asks for a pause no user would wait for.
+        let clock = VirtualClock()
+        let service = makeService(rateLimiter: clock.makeLimiter()) { request in
+            (Self.response(for: request, status: 503, headers: ["Retry-After": "120"]), Data())
+        }
+
+        // When two searches follow each other.
+        for _ in 0..<2 {
+            do {
+                _ = try await service.search(query: "Artist", kind: .artist)
+                XCTFail("Expected the search to fail.")
+            } catch {
+                XCTAssertEqual(error as? MusicBrainzError, .api(message: "MusicBrainz returned HTTP 503."))
+            }
+        }
+
+        // Then neither hangs, and the second is not even sent.
+        XCTAssertEqual(MusicBrainzURLProtocol.requests.count, 1)
+        XCTAssertEqual(clock.sleeps, [])
+    }
+
+    func testCoverArtArchiveIsNeitherDelayedNorRetried() async throws {
+        let clock = VirtualClock()
+        let service = makeService(rateLimiter: clock.makeLimiter()) { request in
+            request.url!.path.hasSuffix("busy")
+                ? (Self.response(for: request, status: 503), Data())
+                : (Self.response(for: request), Data(Self.coverArtPayload.utf8))
+        }
+
+        _ = try await service.fetchCoverArt(releaseMBID: "one")
+        _ = try await service.fetchCoverArt(releaseMBID: "two")
+        _ = try? await service.fetchCoverArt(releaseMBID: "busy")
+
+        XCTAssertEqual(clock.sleeps, [])
+        XCTAssertEqual(MusicBrainzURLProtocol.requests.count, 3)
+    }
+
+    func testArtistNameWithASlashStillGetsItsWikipediaSummary() async throws {
+        let service = makeService { request in
+            let url = request.url!
+            let response = HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil)!
+            let artist = #"{"id":"acdc","name":"AC/DC","relations":[{"type":"wikipedia","url":{"resource":"https://en.wikipedia.org/wiki/AC/DC"}}]}"#
+            switch (url.host, url.path) {
+            case ("en.wikipedia.org", _):
+                return (response, Data(#"{"extract":"Rock band."}"#.utf8))
+            case ("musicbrainz.org", "/ws/2/artist"):
+                return (response, Data("{\"artists\":[\(artist)]}".utf8))
+            case ("musicbrainz.org", "/ws/2/artist/acdc"):
+                return (response, Data(artist.utf8))
+            default:
+                throw URLError(.badURL)
+            }
+        }
+
+        let details = try await service.lookup(track: nil, artist: "AC/DC", release: nil)
+
+        XCTAssertEqual(details.artistSummary, "Rock band.")
+        XCTAssertEqual(details.artistSummaryURL?.absoluteString, "https://en.wikipedia.org/wiki/AC/DC")
+        XCTAssertTrue(MusicBrainzURLProtocol.requests.contains {
+            $0.url?.absoluteString == "https://en.wikipedia.org/api/rest_v1/page/summary/AC%2FDC"
+        })
+    }
+
+    func testLookupFailsWhenEverySearchFailsButKeepsPartialData() async throws {
+        let offline = makeService { _ in throw URLError(.notConnectedToInternet) }
+        do {
+            _ = try await offline.lookup(track: "Track", artist: "Artist", release: "Album")
+            XCTFail("An offline lookup must not look successful")
+        } catch {
+            XCTAssertEqual((error as? URLError)?.code, .notConnectedToInternet)
+        }
+
+        // One search that works, even without results, is enough to go on.
+        let partial = makeService { request in
+            guard request.url!.path.hasSuffix("/release") else { throw URLError(.timedOut) }
+            return Self.emptySearch(request)
+        }
+        let details = try await partial.lookup(track: "Track", artist: "Artist", release: "Album")
+        XCTAssertEqual(details.artistName, "Artist")
+    }
+
+    func testUserAgentIdentifiesTheInstalledVersion() async throws {
+        XCTAssertEqual(
+            AppUserAgent.value(version: "1.2.3"),
+            "ListenScrobbler/1.2.3 ( https://github.com/kubrick06010/ListenScrobbler )"
+        )
+        XCTAssertEqual(
+            AppUserAgent.value(version: nil),
+            "ListenScrobbler/dev ( https://github.com/kubrick06010/ListenScrobbler )"
+        )
+
+        let service = makeService(handler: Self.emptySearch)
+        _ = try await service.search(query: "Artist", kind: .artist)
+        let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String
+        XCTAssertEqual(
+            MusicBrainzURLProtocol.requests.first?.value(forHTTPHeaderField: "User-Agent"),
+            AppUserAgent.value(version: version)
+        )
+    }
+
+    private static func response(
+        for request: URLRequest,
+        status: Int = 200,
+        headers: [String: String] = [:]
+    ) -> HTTPURLResponse {
+        HTTPURLResponse(url: request.url!, statusCode: status, httpVersion: nil, headerFields: headers)!
+    }
+
+    private static func emptySearch(_ request: URLRequest) -> (HTTPURLResponse, Data) {
+        (response(for: request), Data(#"{"recordings":[],"artists":[],"releases":[]}"#.utf8))
+    }
+
+    private func waitUntil(
+        file: StaticString = #filePath,
+        line: UInt = #line,
+        _ condition: () async -> Bool
+    ) async {
+        for _ in 0..<2_000 {
+            if await condition() { return }
+            try? await Task.sleep(nanoseconds: 1_000_000)
+        }
+        XCTFail("Timed out waiting for condition", file: file, line: line)
+    }
+
     private func makeService(
         preferredAppLanguageCodes: [String] = ["en"],
+        rateLimiter: MusicBrainzRateLimiter = .unthrottled,
         handler: @escaping (URLRequest) throws -> (HTTPURLResponse, Data)
     ) -> MusicBrainzService {
         MusicBrainzURLProtocol.handler = handler
@@ -594,6 +844,7 @@ final class MusicBrainzServiceTests: XCTestCase {
             baseURL: URL(string: "https://musicbrainz.org/ws/2")!,
             urlSession: URLSession(configuration: configuration),
             anonymousArtworkEnabled: false,
+            rateLimiter: rateLimiter,
             preferredAppLanguageCodes: { preferredAppLanguageCodes }
         )
     }
@@ -924,6 +1175,61 @@ final class MusicBrainzServiceTests: XCTestCase {
       ]
     }
     """
+}
+
+/// Time that only moves when the limiter sleeps, so that no test really waits.
+private final class VirtualClock: @unchecked Sendable {
+    private let lock = NSLock()
+    private let advancesAutomatically: Bool
+    private var time: TimeInterval = 0
+    private var recordedSleeps: [TimeInterval] = []
+    private var sleeper: CheckedContinuation<Void, Never>?
+
+    init(advancesAutomatically: Bool = true) {
+        self.advancesAutomatically = advancesAutomatically
+    }
+
+    var now: TimeInterval { lock.withLock { time } }
+    var sleeps: [TimeInterval] { lock.withLock { recordedSleeps } }
+
+    func makeLimiter() -> MusicBrainzRateLimiter {
+        MusicBrainzRateLimiter(now: { self.now }, sleep: { await self.sleep($0) })
+    }
+
+    /// Lets the pending sleep finish, waiting for the limiter to start it.
+    func advanceToNextWakeUp() async {
+        while true {
+            let pending = lock.withLock { () -> CheckedContinuation<Void, Never>? in
+                defer { sleeper = nil }
+                if sleeper != nil { time += recordedSleeps.last ?? 0 }
+                return sleeper
+            }
+            if let pending { return pending.resume() }
+            try? await Task.sleep(nanoseconds: 1_000_000)
+        }
+    }
+
+    private func sleep(_ seconds: TimeInterval) async {
+        await withCheckedContinuation { continuation in
+            lock.withLock {
+                recordedSleeps.append(seconds)
+                if advancesAutomatically {
+                    time += seconds
+                } else {
+                    sleeper = continuation
+                }
+            }
+            if advancesAutomatically { continuation.resume() }
+        }
+    }
+}
+
+private final class ServedNames: @unchecked Sendable {
+    private let lock = NSLock()
+    private var values: [String] = []
+
+    var names: [String] { lock.withLock { values } }
+    func append(_ name: String) { lock.withLock { values.append(name) } }
 }
 
 private final class MusicBrainzURLProtocol: URLProtocol {
