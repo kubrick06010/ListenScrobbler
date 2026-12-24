@@ -1471,7 +1471,7 @@ final class ScrobbleServiceTests: XCTestCase {
     func testLeavingAPageIsNotReportedAsAFailure() async {
         let service = makeQueueService(
             api: signedOutAPI(),
-            listenBrainz: configuredListenBrainzService(urlSession: makeMetadataSession(slow: ["/1/stats": 0.3])),
+            listenBrainz: configuredListenBrainzService(urlSession: makeMetadataSession(slow: ["/1/stats": 0.3, "/listens": 0.3])),
             queueStore: InMemoryQueueStore(), sleepLatch: SleepLatch()
         )
         let status = service.listenBrainzStatsStatus
@@ -1479,9 +1479,16 @@ final class ScrobbleServiceTests: XCTestCase {
         try? await Task.sleep(nanoseconds: 100_000_000)
         page.cancel()
         await page.value
+        let listensStatus = service.scrobblesStatus
+        let listens = Task { await service.refreshScrobbles() }
+        try? await Task.sleep(nanoseconds: 100_000_000)
+        XCTAssertNotEqual(service.scrobblesStatus, listensStatus)
+        listens.cancel()
+        await listens.value
 
         XCTAssertNil(service.listenBrainzLastError)
         XCTAssertEqual(service.listenBrainzStatsStatus, status)
+        XCTAssertEqual(service.scrobblesStatus, listensStatus)
     }
 
     @MainActor

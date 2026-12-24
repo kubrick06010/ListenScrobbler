@@ -3644,9 +3644,9 @@ final class ScrobbleService: ObservableObject {
                 self.globalTopArtistNames = (try? await global) ?? []
                 self.tracksPerDayAverage = self.computeTracksPerDayAverage(profile)
                 self.profileStatus = AppLocalization.string("Loaded")
-            } catch is CancellationError {
-                return
             } catch {
+                // Only signing out or a newer refresh cancels this task.
+                guard !self.isCancellation(error) else { return }
                 self.handle(error: error)
                 self.profileStatus = AppLocalization.string("Failed to load profile")
             }
@@ -3655,6 +3655,7 @@ final class ScrobbleService: ObservableObject {
 
     private func refreshScrobblesData() async {
         refreshListenBrainzState()
+        let previousStatus = scrobblesStatus
         scrobblesStatus = AppLocalization.string("Loading listens...")
         lastAPIError = nil
         lastRecoveryHint = nil
@@ -3670,7 +3671,11 @@ final class ScrobbleService: ObservableObject {
                 scrobblesStatus = AppLocalization.string("Loaded ListenBrainz listens")
                 return
             } catch {
-                guard !isCancellation(error), listenBrainzUsername == username else { return }
+                guard listenBrainzUsername == username else { return }
+                guard !isCancellation(error) else {
+                    scrobblesStatus = previousStatus
+                    return
+                }
                 handleListenBrainz(error: error)
                 if !isAuthenticated {
                     latestScrobbles = []
@@ -3689,9 +3694,11 @@ final class ScrobbleService: ObservableObject {
         do {
             latestScrobbles = try await api.fetchRecentScrobbles(limit: 1000)
             scrobblesStatus = AppLocalization.string("Loaded")
-        } catch is CancellationError {
-            return
         } catch {
+            guard !isCancellation(error) else {
+                scrobblesStatus = previousStatus
+                return
+            }
             handle(error: error)
             scrobblesStatus = AppLocalization.string("Failed to load listens")
         }
@@ -3703,6 +3710,7 @@ final class ScrobbleService: ObservableObject {
             friendsListening = []
             return
         }
+        let previousStatus = friendsStatus
         friendsStatus = AppLocalization.string("Loading people...")
         lastAPIError = nil
         lastRecoveryHint = nil
@@ -3736,9 +3744,11 @@ final class ScrobbleService: ObservableObject {
             let nowCount = friendsListening.filter { inferredNowPlayingState(for: $0) }.count
             friendsStatus = AppLocalization.string("Loaded \(friendsListening.count) people (\(nowCount) listening now)")
             scheduleSeparationRefresh()
-        } catch is CancellationError {
-            return
         } catch {
+            guard !isCancellation(error) else {
+                friendsStatus = previousStatus
+                return
+            }
             handle(error: error)
             friendsStatus = AppLocalization.string("Failed to load people")
         }
@@ -3750,6 +3760,7 @@ final class ScrobbleService: ObservableObject {
             neighbours = []
             return
         }
+        let previousStatus = neighboursStatus
         neighboursStatus = AppLocalization.string("Loading related listeners...")
         lastAPIError = nil
         lastRecoveryHint = nil
@@ -3758,8 +3769,6 @@ final class ScrobbleService: ObservableObject {
             neighbours = try await api.fetchNeighbours(limit: 500)
             neighboursStatus = AppLocalization.string("Loaded \(neighbours.count) related listeners")
             scheduleSeparationRefresh()
-        } catch is CancellationError {
-            return
         } catch let CompatibilityAPIError.api(code, message)
             where code == 3 && message.localizedCaseInsensitiveContains("invalid method") {
             if friendsListening.isEmpty {
@@ -3769,6 +3778,10 @@ final class ScrobbleService: ObservableObject {
             neighboursStatus = AppLocalization.string("Related-listener endpoint unavailable; showing \(neighbours.count) people")
             scheduleSeparationRefresh()
         } catch {
+            guard !isCancellation(error) else {
+                neighboursStatus = previousStatus
+                return
+            }
             handle(error: error)
             neighboursStatus = AppLocalization.string("Failed to load related listeners")
         }
