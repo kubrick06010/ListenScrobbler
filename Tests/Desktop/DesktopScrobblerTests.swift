@@ -22,7 +22,7 @@ final class PlayerSnapshotTests: XCTestCase {
     }
 
     func testRejectsGarbage() {
-        XCTAssertNil(PlayerSnapshot(line: ""))
+        XCTAssertNil(PlayerSnapshot(line: "Playing"))
         XCTAssertNil(PlayerSnapshot(line: "No players found"))
         XCTAssertNil(PlayerSnapshot(line: "Buffering\tx\ta\tb"))
     }

@@ -29,6 +29,12 @@ struct DesktopScrobbleSession {
     private var accumulated: TimeInterval = 0
     private var playingSince: Date?
     private var hasScrobbledCurrent = false
+    private var lastListened: Track?
+
+    /// - Parameter lastListened: the last listen counted by an earlier run.
+    init(lastListened: Track? = nil) {
+        self.lastListened = lastListened
+    }
 
     func elapsed(at now: Date) -> TimeInterval {
         accumulated + (playingSince.map { max(0, now.timeIntervalSince($0)) } ?? 0)
@@ -36,6 +42,10 @@ struct DesktopScrobbleSession {
 
     mutating func handle(_ event: PlayerEvent, at now: Date) -> [Action] {
         switch event {
+        case let .trackStarted(track) where track.id == currentTrack?.id:
+            // The same play with details that arrived late, such as its length.
+            currentTrack = track
+            return tick(at: now)
         case let .trackStarted(track):
             var actions = finalize(at: now)
             currentTrack = track
@@ -44,7 +54,7 @@ struct DesktopScrobbleSession {
             accumulated = min(max(0, now.timeIntervalSince(track.startedAt)), max(0, track.duration))
             playingSince = now
             isPlaying = true
-            hasScrobbledCurrent = false
+            hasScrobbledCurrent = isAlreadyCounted(track, at: now)
             actions.append(.nowPlaying(track))
             actions += tick(at: now)
             return actions
@@ -76,6 +86,22 @@ struct DesktopScrobbleSession {
         return scrobbleIfEligible(at: now)
     }
 
+    /// Leaves out time in which nothing can have been heard.
+    mutating func skipTime(_ interval: TimeInterval) {
+        playingSince = playingSince?.addingTimeInterval(interval)
+    }
+
+    /// A track first seen beyond the point where the previous listen of the
+    /// same track was counted is still that play: the player, its helper or
+    /// the daemon was restarted. A new play starts near zero.
+    private func isAlreadyCounted(_ track: Track, at now: Date) -> Bool {
+        guard let last = lastListened else { return false }
+        return last.artist.lowercased() == track.artist.lowercased()
+            && last.title.lowercased() == track.title.lowercased()
+            && last.sourceApp == track.sourceApp
+            && now.timeIntervalSince(track.startedAt) + 5 >= Self.threshold(for: track)
+    }
+
     private mutating func finalize(at now: Date) -> [Action] {
         scrobbleIfEligible(at: now)
     }
@@ -84,6 +110,7 @@ struct DesktopScrobbleSession {
         guard let track = currentTrack, !hasScrobbledCurrent, Self.isScrobblable(track) else { return [] }
         guard elapsed(at: now) >= Self.threshold(for: track) else { return [] }
         hasScrobbledCurrent = true
+        lastListened = track
         return [.scrobble(track)]
     }
 }
