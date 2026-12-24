@@ -134,7 +134,7 @@ struct CachedAsyncImage<Content: View, Placeholder: View>: View {
             // the compatibility API. Using URLSession.shared here bypassed a
             // user's manual proxy and made otherwise valid artwork URLs appear
             // as placeholders in the UI.
-            let session = URLSession.compatibilitySession(proxySettings: ProxySettingsStore().load())
+            let session = ProxyAwareURLSessionCache.shared.currentSession()
             let (data, response) = try await session.data(for: request)
             guard let decoded = NSImage(data: data) else {
                 failedURL = targetURL
@@ -144,6 +144,8 @@ struct CachedAsyncImage<Content: View, Placeholder: View>: View {
             image = decoded
             loadedURL = targetURL
         } catch {
+            // The view went away while loading; try again when it returns.
+            guard !Task.isCancelled else { return }
             failedURL = targetURL
         }
     }
