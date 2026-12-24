@@ -50,8 +50,7 @@ struct ChartsView: View {
                                         .font(.custom("Avenir Next Regular", size: metrics.cardMetaFont))
                                         .foregroundStyle(.secondary)
                                 }
-                                .contentShape(Rectangle())
-                                .onTapGesture {
+                                .rowButton {
                                     onOpenArtist(artist.name)
                                 }
                             }
@@ -84,8 +83,7 @@ struct ChartsView: View {
                                         .font(.custom("Avenir Next Regular", size: metrics.cardMetaFont - 1))
                                         .foregroundStyle(.secondary)
                                 }
-                                .contentShape(Rectangle())
-                                .onTapGesture {
+                                .rowButton {
                                     onOpenAlbum(album.title, album.artist, album.artworkResolution?.automaticArtworkResolution?.url)
                                 }
                             }
@@ -119,8 +117,7 @@ struct ChartsView: View {
                                         .foregroundStyle(.secondary)
                                         .fixedSize()
                                 }
-                                .contentShape(Rectangle())
-                                .onTapGesture {
+                                .rowButton {
                                     onOpenTrack(track.title, track.artist)
                                 }
                             }
@@ -211,8 +208,7 @@ struct ChartsView: View {
                                         subtitle: recordingSubtitle(recording),
                                         count: recording.listenCount
                                     )
-                                    .contentShape(Rectangle())
-                                    .onTapGesture { onOpenTrack(recording.trackName, recording.artistName) }
+                                    .rowButton { onOpenTrack(recording.trackName, recording.artistName) }
                                 }
                             }
                         }
@@ -225,8 +221,7 @@ struct ChartsView: View {
                                         subtitle: AppLocalization.string("Artist"),
                                         count: artist.listenCount
                                     )
-                                    .contentShape(Rectangle())
-                                    .onTapGesture { onOpenArtist(artist.name) }
+                                    .rowButton { onOpenArtist(artist.name) }
                                 }
                             }
                         }
@@ -258,8 +253,7 @@ struct ChartsView: View {
                                     .font(.custom("Avenir Next Regular", size: metrics.cardMetaFont - 1))
                                     .foregroundStyle(.secondary)
                             }
-                            .contentShape(Rectangle())
-                            .onTapGesture {
+                            .rowButton {
                                 onOpenAlbum(release.name, release.artistName, nil)
                             }
                         }
@@ -508,6 +502,7 @@ struct ChartsView: View {
             Image(systemName: "waveform")
                 .foregroundStyle(Color.accentColor)
                 .frame(width: 22)
+                .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 2) {
                 Text(title)
                     .font(.custom("Avenir Next Medium", size: 15))
@@ -658,6 +653,7 @@ struct ChartsView: View {
         }
         .frame(width: size, height: size)
         .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+        .accessibilityHidden(true)
     }
 
     private func coverPlaceholder(size: CGFloat, text: String?) -> some View {

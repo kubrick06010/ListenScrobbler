@@ -6,6 +6,7 @@ import UniformTypeIdentifiers
 struct InteractiveSeparationGraphView: View {
     let graph: SocialGraphSnapshot
     let onOpenUser: (String) -> Void
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     private let accent = Color(red: 1.0, green: 0.30, blue: 0.35)
 
     @State private var zoom: CGFloat = 1
@@ -23,7 +24,7 @@ struct InteractiveSeparationGraphView: View {
                     .font(.custom("Avenir Next Medium", size: 11))
                     .foregroundStyle(.secondary)
                 Button("Reset") {
-                    withAnimation(.easeInOut(duration: 0.18)) {
+                    withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.18)) {
                         zoom = 1
                         accumulatedZoom = 1
                         offset = .zero
@@ -61,6 +62,7 @@ struct InteractiveSeparationGraphView: View {
                                 .frame(width: nodeSize(node), height: nodeSize(node))
                             }
                             .buttonStyle(.plain)
+                            .accessibilityLabel(node.displayName)
                             .position(point)
 
                             if node.isSource || node.isTarget || node.degree <= 1 {
@@ -70,6 +72,7 @@ struct InteractiveSeparationGraphView: View {
                                     .padding(.horizontal, 5)
                                     .padding(.vertical, 2)
                                     .background(Color.black.opacity(0.45), in: RoundedRectangle(cornerRadius: 4, style: .continuous))
+                                    .accessibilityHidden(true)
                                     .position(x: point.x, y: point.y + 14)
                             }
                         }

@@ -59,6 +59,7 @@ struct MobileMusicDetailView: View {
     private var header: some View {
         HStack(alignment: .top, spacing: 16) {
             artwork(headerArtworkURL, size: 92)
+                .accessibilityHidden(true)
 
             VStack(alignment: .leading, spacing: 6) {
                 Label(seed.kind.title, systemImage: seed.kind.symbolName)
@@ -440,6 +441,7 @@ private struct MobileArtistBiographyView: View {
             .frame(maxWidth: .infinity)
             .frame(height: 220)
             .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+            .accessibilityHidden(true)
         }
     }
 }

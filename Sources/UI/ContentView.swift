@@ -254,6 +254,7 @@ struct ContentView: View {
                         if let deepLinkTarget {
                             appModalScrim
                                 .ignoresSafeArea()
+                                .accessibilityHidden(true)
                                 .onTapGesture {
                                     withAnimation(panelAnimation) {
                                         self.deepLinkTarget = nil
@@ -311,11 +312,14 @@ struct ContentView: View {
                                 .transition(.move(edge: .trailing))
                             }
                             .animation(panelAnimation, value: deepLinkTarget.id)
+                            .accessibilityElement(children: .contain)
+                            .accessibilityAddTraits(.isModal)
                         }
 
                         if let socialGraphTarget {
                             appModalScrim
                                 .ignoresSafeArea()
+                                .accessibilityHidden(true)
                                 .onTapGesture {
                                     withAnimation(panelAnimation) {
                                         self.socialGraphTarget = nil
@@ -389,6 +393,8 @@ struct ContentView: View {
                                 .transition(.move(edge: .trailing))
                             }
                             .animation(panelAnimation, value: socialGraphTarget.id)
+                            .accessibilityElement(children: .contain)
+                            .accessibilityAddTraits(.isModal)
                         }
                     }
                 }
