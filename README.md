@@ -4,9 +4,24 @@
 
 ListenScrobbler is a macOS SwiftUI app for open listening history, centered on ListenBrainz, MusicBrainz, and local-first music memory.
 
-Version `1.1.6` is the current macOS release line. The iOS target remains on its
+The badge above shows the current macOS version. The iOS target remains on its
 first `1.0.0` release line and is validated independently before TestFlight or
 App Store distribution.
+
+## Install
+
+1. Download `ListenScrobbler-<version>-macOS.zip` from the
+   [latest release](https://github.com/kubrick06010/ListenScrobbler/releases/latest).
+   It needs macOS 13 or newer.
+2. Unzip it and move ListenScrobbler to Applications.
+3. Open it. Unless its release notes say it is notarized by Apple, macOS blocks
+   it the first time: on macOS 15 or newer, allow it in System Settings >
+   Privacy & Security > Open Anyway. On macOS 13 and 14, Control-click the app
+   and choose Open.
+
+The [user guide](docs/USER_GUIDE.md#install-on-macos) explains these steps, how to
+verify the download, and how to update or uninstall. [Privacy](docs/PRIVACY.md)
+lists what the app stores and what it sends to which service.
 
 ## Repository
 
@@ -72,6 +87,7 @@ Requirements:
 - macOS 13 or newer.
 - Xcode with the macOS SDK.
 - XcodeGen if you want to regenerate the checked-in project from `project.yml`.
+  CI compares the result, so use the version set in `.github/workflows/ci.yml`.
 
 Generate the Xcode project:
 
@@ -94,7 +110,7 @@ Build the iOS target in the simulator:
 xcodebuild build \
   -project ListenScrobbler.xcodeproj \
   -scheme ListenScrobbleriOS \
-  -destination 'platform=iOS Simulator,name=iPhone 17 Pro,OS=26.5' \
+  -destination 'generic/platform=iOS Simulator' \
   CODE_SIGNING_ALLOWED=NO
 ```
 
@@ -125,6 +141,7 @@ xcodebuild test \
 - `Sources/Services`: player monitor, queue, ListenBrainz, proxy, vault, and transitional scrobble coordination.
 - `Sources/UI`: SwiftUI app shell, feature screens, and reusable components.
 - `Sources/Domain`: shared domain models.
+- `scripts`: signing and checks used by the release workflow.
 - `Tests`: deterministic coverage for services, queues, parsing, vault behavior, and release-critical regressions.
 
 ## Post-1.0 Maintenance
@@ -149,4 +166,5 @@ Implementation work should stay aligned with the open ecosystem instead of inven
 - `docs/LOCALIZATION.md`
 - `docs/REPOSITORY_RELEASE_PLAN.md`
 - `docs/RELEASE_PROCESS.md`
+- `docs/PRIVACY.md`
 - `ROADMAP.md`

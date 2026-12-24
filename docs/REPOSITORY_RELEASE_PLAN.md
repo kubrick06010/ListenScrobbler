@@ -35,9 +35,8 @@ git remote get-url origin
 
 ## Version Bump
 
-- macOS target: `1.1.1` build `7`.
-- iOS target: first release `1.0.0` build `2`.
-- `project.yml` is the source of truth; regenerate
+- `project.yml` is the source of truth for the macOS version and for the
+  separate iOS version; regenerate
   `ListenScrobbler.xcodeproj` after version changes.
 - `CHANGELOG.md` must include a section for each published macOS version.
 
@@ -80,7 +79,7 @@ xcodebuild test \
 xcodebuild build \
   -project ListenScrobbler.xcodeproj \
   -scheme ListenScrobbleriOS \
-  -destination 'platform=iOS Simulator,name=iPhone 17 Pro,OS=26.5' \
+  -destination 'generic/platform=iOS Simulator' \
   CODE_SIGNING_ALLOWED=NO
 ```
 
@@ -112,13 +111,7 @@ Before tagging an iOS release:
 
 ## Release Tag Plan
 
-After review and merge to `main`:
-
-```bash
-git tag -a v1.1.1 -m "ListenScrobbler 1.1.1"
-git push origin v1.1.1
-```
-
-The existing GitHub Actions release workflow publishes the macOS asset. iOS
-distribution still needs a signed archive/TestFlight path once Apple Developer
-credentials and App Store Connect metadata are ready.
+After review and merge to `main`, follow
+[`RELEASE_PROCESS.md`](RELEASE_PROCESS.md). The release workflow publishes the
+macOS asset. iOS distribution still needs a signed archive/TestFlight path once
+Apple Developer credentials and App Store Connect metadata are ready.
