@@ -11,6 +11,11 @@
   label.
 - Reduce Motion also applies to the iOS introduction.
 
+### Fixed
+
+- The dashboard names the artist of the current track when MusicBrainz does not
+  answer. It said "Unknown artist".
+
 ### Removed
 
 - Screens that could no longer be opened, and the client for the service used

@@ -4,9 +4,16 @@ struct ArtistExperienceData: Identifiable {
     let artist: CompatibilityArtistDetails?
     let openDetails: OpenMusicEntityDetails?
     let enrichment: OpenListeningEnrichment?
+    /// The name the player gave, for when MusicBrainz has not answered.
+    var playerArtistName: String? = nil
 
     var id: String { openDetails?.artistMBID ?? name }
-    var name: String { openDetails?.artistName.nilIfBlank ?? artist?.name.nilIfBlank ?? AppLocalization.string("Unknown artist") }
+    var name: String {
+        openDetails?.artistName.nilIfBlank
+            ?? artist?.name.nilIfBlank
+            ?? playerArtistName?.nilIfBlank
+            ?? AppLocalization.string("Unknown artist")
+    }
     var artistArtworkResolution: ArtworkResolution? {
         openDetails?.effectiveArtistArtworkResolution
     }
@@ -134,6 +141,8 @@ struct ArtistExperienceData: Identifiable {
     }
 
     private var localizedMetadataSummary: String? {
+        // Without an answer there is nothing to say about MusicBrainz.
+        guard openDetails != nil else { return nil }
         var fragments: [String] = []
         if let semanticType {
             fragments.append(AppLocalization.localizedStringWithFormat(AppLocalization.string("%@ is listed as %@ in MusicBrainz"), name, semanticType.lowercased()))

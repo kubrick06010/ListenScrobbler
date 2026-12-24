@@ -2,6 +2,17 @@ import XCTest
 @testable import ListenScrobbler
 
 final class ArtistExperienceDataTests: XCTestCase {
+    func testArtistKeepsThePlayersNameWhenMusicBrainzDoesNotAnswer() {
+        // Given a track whose MusicBrainz lookup failed, or has not finished.
+        let data = ArtistExperienceData(
+            artist: nil, openDetails: nil, enrichment: nil, playerArtistName: "A.R. Kane"
+        )
+
+        // Then the card names the artist and claims nothing about MusicBrainz.
+        XCTAssertEqual(data.name, "A.R. Kane")
+        XCTAssertNil(data.summary)
+    }
+
     func testConstellationCombinesOpenConnectionsWithCompatibilitySimilarity() {
         let compatibilityArtist = CompatibilityArtistDetails(
             name: "Richard H. Kirk",
