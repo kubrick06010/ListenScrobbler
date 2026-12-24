@@ -821,10 +821,7 @@ final class ListenBrainzServiceTests: XCTestCase {
     }
 
     private func makeDefaults() -> UserDefaults {
-        let suiteName = "ListenScrobbler.ListenBrainzTests.\(UUID().uuidString)"
-        let defaults = UserDefaults(suiteName: suiteName)!
-        defaults.removePersistentDomain(forName: suiteName)
-        return defaults
+        InMemoryUserDefaults.make()
     }
 
     private static func additionalInfo(from request: URLRequest) throws -> [String: Any] {

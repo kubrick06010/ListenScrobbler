@@ -359,7 +359,7 @@ final class MobileListeningStoreTests: XCTestCase {
                 score: 0.98
             )
         ]
-        let snapshotDefaults = UserDefaults(suiteName: "ListenScrobblerTests-Widget-\(UUID().uuidString)")!
+        let snapshotDefaults = InMemoryUserDefaults.make()
         let snapshotStore = MobileWidgetSnapshotStore(defaults: snapshotDefaults)
         let store = MobileListeningStore(
             settingsStore: settingsStore,
@@ -604,7 +604,7 @@ final class MobileListeningStoreTests: XCTestCase {
     }
 
     private func makeSettingsStore(username: String? = nil, token: String? = nil) -> ListenBrainzSettingsStore {
-        let defaults = UserDefaults(suiteName: "ListenScrobblerTests-MobileListening-\(UUID().uuidString)")!
+        let defaults = InMemoryUserDefaults.make()
         let tokenStore = MobileListeningTestTokenStore(token: token)
         let store = ListenBrainzSettingsStore(defaults: defaults, tokenStore: tokenStore)
         store.save(
