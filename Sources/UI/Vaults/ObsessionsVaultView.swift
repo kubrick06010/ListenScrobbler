@@ -7,7 +7,7 @@ struct ObsessionsVaultView: View {
     @EnvironmentObject private var scrobbleService: ScrobbleService
     @ObservedObject var store: ObsessionVaultStore
     @State private var query = ""
-    @State private var selectedEntry: ObsessionEntry?
+    @State private var selectedEntryID: ObsessionEntry.ID?
     @State private var isObsessionComposerPresented = false
 
     private var mergedEntries: [ObsessionEntry] {
@@ -60,6 +60,12 @@ struct ObsessionsVaultView: View {
             }
     }
 
+    /// Looked up instead of stored, so that an entry that is gone (deleted, or
+    /// from another account) does not stay on screen.
+    private var selectedEntry: ObsessionEntry? {
+        mergedEntries.first { $0.id == selectedEntryID }
+    }
+
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 14) {
@@ -72,7 +78,7 @@ struct ObsessionsVaultView: View {
         }
         .onAppear {
             store.configure(username: scrobbleService.sessionUsername)
-            selectedEntry = selectedEntry ?? mergedEntries.first
+            selectedEntryID = selectedEntryID ?? mergedEntries.first?.id
         }
         .task(id: scrobbleService.listenBrainzUsername ?? "obsessions-listenbrainz-pins") {
             guard scrobbleService.listenBrainzEnabled else { return }
@@ -82,11 +88,11 @@ struct ObsessionsVaultView: View {
         }
         .onChange(of: scrobbleService.sessionUsername ?? "local") { username in
             store.configure(username: username)
-            selectedEntry = mergedEntries.first
+            selectedEntryID = mergedEntries.first?.id
         }
         .sheet(isPresented: $isObsessionComposerPresented) {
             ObsessionComposerView(store: store, currentTrack: scrobbleService.currentTrack, draft: nil) { entry in
-                selectedEntry = entry
+                selectedEntryID = entry.id
             }
             .frame(width: 560, height: 460)
             .padding()
@@ -116,7 +122,7 @@ struct ObsessionsVaultView: View {
                 .disabled(store.entries.isEmpty)
             }
 
-            Text("Obsessions are recovered from this app's local per-account store and optional `.listenscrobbler-obsessions.json` imports. They remain portable, private, and independent from any single platform.")
+            Text("Obsessions are stored only on this Mac, together with any `.listenscrobbler-obsessions.json` files you import. They stay the same when you change your ListenBrainz account, and are private unless you export or pin them.")
                 .font(.custom("Avenir Next Regular", size: 13))
                 .foregroundStyle(.secondary)
         }
@@ -132,6 +138,7 @@ struct ObsessionsVaultView: View {
             Text(store.status)
                 .font(.custom("Avenir Next Medium", size: 12))
                 .foregroundStyle(.secondary)
+                .textSelection(.enabled)
             if scrobbleService.listenBrainzPinsStatus != AppLocalization.string("Not loaded") {
                 Label(scrobbleService.listenBrainzPinsStatus, systemImage: "pin")
                     .font(.custom("Avenir Next Medium", size: 12))
@@ -190,9 +197,11 @@ struct ObsessionsVaultView: View {
                         detail: AppLocalization.string("Capture a track from Now Playing or import a bundle.")
                     )
                 } else {
-                    ForEach(filteredEntries) { entry in
-                        ObsessionTimelineRow(entry: entry, isSelected: selectedEntry?.id == entry.id)
-                            .onTapGesture { selectedEntry = entry }
+                    LazyVStack(spacing: 10) {
+                        ForEach(filteredEntries) { entry in
+                            ObsessionTimelineRow(entry: entry, isSelected: selectedEntryID == entry.id)
+                                .onTapGesture { selectedEntryID = entry.id }
+                        }
                     }
                 }
             }
@@ -200,7 +209,7 @@ struct ObsessionsVaultView: View {
 
             ObsessionDetailView(entry: selectedEntry ?? filteredEntries.first) { entry in
                 store.delete(entry)
-                selectedEntry = mergedEntries.first
+                selectedEntryID = mergedEntries.first?.id
             }
             .frame(minWidth: 300, maxWidth: 420)
             .appPanelStyle()
@@ -211,7 +220,10 @@ struct ObsessionsVaultView: View {
     private var importedCount: Int { store.entries.filter { $0.source != .userCaptured }.count }
 
     private func exportObsessionBundle() {
-        guard let url = savePanelURL(defaultName: "listenscrobbler-obsessions.listenscrobbler-obsessions.json") else { return }
+        guard let url = savePanelURL(
+            defaultName: "listenscrobbler-obsessions.listenscrobbler-obsessions.json",
+            message: AppLocalization.string("The file will contain every captured obsession with its notes.")
+        ) else { return }
         do {
             try store.export(to: url)
         } catch {
@@ -223,7 +235,7 @@ struct ObsessionsVaultView: View {
         guard let url = openPanelURL() else { return }
         do {
             try store.importBundle(from: url)
-            selectedEntry = store.entries.first
+            selectedEntryID = store.entries.first?.id
         } catch {
             presentVaultError(error)
         }

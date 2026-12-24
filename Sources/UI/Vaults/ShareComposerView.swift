@@ -75,12 +75,12 @@ struct ShareComposerView: View {
                         sender: sender,
                         message: message,
                         isPublic: makePublic,
-                        sourceURL: draft?.sourceURL,
-                        imageURL: draft?.imageURL,
+                        sourceURL: matchingDraft?.sourceURL,
+                        imageURL: matchingDraft?.imageURL,
                         artworkResolution: resolvedArtworkResolution,
-                        artistMBID: draft?.artistMBID,
-                        recordingMBID: draft?.recordingMBID,
-                        releaseMBID: draft?.releaseMBID
+                        artistMBID: matchingDraft?.artistMBID,
+                        recordingMBID: matchingDraft?.recordingMBID,
+                        releaseMBID: matchingDraft?.releaseMBID
                     )
                     store.add(entry)
                     onSave(entry)
@@ -108,8 +108,28 @@ struct ShareComposerView: View {
         return true
     }
 
+    // The fields can be edited, so the links and identifiers of the draft are
+    // used only while it still describes the same music.
+    private var matchingDraft: ShareDraft? {
+        guard let draft,
+              isSameVaultTrack(
+                artist: artist,
+                track: kind == .track ? track : "",
+                otherArtist: draft.artist,
+                otherTrack: kind == .track ? draft.track : ""
+              ) else {
+            return nil
+        }
+        if kind == .album,
+           album.trimmingCharacters(in: .whitespacesAndNewlines)
+            .caseInsensitiveCompare(draft.album ?? "") != .orderedSame {
+            return nil
+        }
+        return draft
+    }
+
     private var resolvedArtworkResolution: ArtworkResolution? {
-        guard let draft else { return nil }
+        guard let draft = matchingDraft else { return nil }
         if currentTrackMatches(artist: draft.artist, track: draft.track),
            let resolution = scrobbleService.currentTrackArtworkResolution?.automaticArtworkResolution {
             return resolution
