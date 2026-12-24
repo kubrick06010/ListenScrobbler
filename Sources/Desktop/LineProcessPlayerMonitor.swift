@@ -8,6 +8,9 @@ struct PlayerLineSource {
     /// Maps a raw player identifier (MPRIS bus name, Windows AppUserModelID)
     /// to the friendly name stored as `sourceApp` / `media_player`.
     let displayName: (String) -> String
+    /// Whether the player with this raw identifier is playing right now, for
+    /// helpers that report one player at a time.
+    var isStillPlaying: (String) -> Bool = { _ in true }
 }
 
 /// `PlayerMonitor` adapter that runs a `PlayerLineSource` and restarts it if it
@@ -52,6 +55,7 @@ final class LineProcessPlayerMonitor: PlayerMonitor {
         guard isRunning else { return }
         let process = Process()
         let output = Pipe()
+        buffer.removeAll()
         process.executableURL = source.executableURL
         process.arguments = source.arguments
         process.standardOutput = output
@@ -65,6 +69,7 @@ final class LineProcessPlayerMonitor: PlayerMonitor {
             output.fileHandleForReading.readabilityHandler = nil
             guard let self else { return }
             self.queue.async {
+                self.normalizer.helperExited().forEach { self.onEvent?($0) }
                 self.state = "helper exited (\(finished.terminationStatus)), restarting"
                 self.queue.asyncAfter(deadline: .now() + self.restartDelay) { self.launch() }
             }
@@ -85,9 +90,10 @@ final class LineProcessPlayerMonitor: PlayerMonitor {
         while let newline = buffer.firstIndex(of: UInt8(ascii: "\n")) {
             let lineData = buffer[buffer.startIndex..<newline]
             buffer.removeSubrange(buffer.startIndex...newline)
-            guard let line = String(data: lineData, encoding: .utf8),
-                  let snapshot = PlayerSnapshot(line: line) else { continue }
-            for event in normalizer.events(for: snapshot) {
+            // Repairs invalid UTF-8: dropping the line would miss the track.
+            let line = String(decoding: lineData, as: UTF8.self)
+            guard let snapshot = normalizer.snapshot(forLine: line) else { continue }
+            for event in normalizer.events(for: snapshot, isStillPlaying: source.isStillPlaying) {
                 onEvent?(event)
             }
         }
