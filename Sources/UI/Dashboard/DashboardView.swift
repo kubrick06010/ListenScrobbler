@@ -585,16 +585,16 @@ struct DashboardView: View {
 
     private func editorialTitle(for level: EditorialLevel) -> String {
         switch level {
-        case .track: return "Información de la pista"
-        case .album: return "Información del álbum / EP"
-        case .artist: return "Contexto del artista"
+        case .track: return AppLocalization.string("Track information")
+        case .album: return AppLocalization.string("Album / EP information")
+        case .artist: return AppLocalization.string("Artist context")
         }
     }
 
     private func editorialProviderTitle(_ provider: EditorialProvider) -> String {
         switch provider {
         case .wikipedia: return "Wikipedia"
-        case .compatibilityAPI: return "proveedor de música"
+        case .compatibilityAPI: return AppLocalization.string("music provider")
         }
     }
 

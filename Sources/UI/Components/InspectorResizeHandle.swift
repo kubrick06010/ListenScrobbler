@@ -32,7 +32,9 @@ struct InspectorResizeHandle: View {
             }
         }
         .gesture(
-            DragGesture(minimumDistance: 2)
+            // The handle moves with the width it changes, so a translation in
+            // its own coordinates only sees half of the drag.
+            DragGesture(minimumDistance: 2, coordinateSpace: .global)
                 .onChanged { value in
                     let base = dragBaseWidth ?? width
                     dragBaseWidth = base
