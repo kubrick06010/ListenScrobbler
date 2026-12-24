@@ -292,9 +292,9 @@ struct ArtistSummaryCard: View {
             if let listens = data.userListenCount {
                 Group {
                     if listens == 1 {
-                        Label("1 listen in your library", systemImage: "waveform.badge.person.crop")
+                        Label("1 listen in your library", systemImage: "headphones")
                     } else {
-                        Label("\(AppLocalization.integer(listens)) listens in your library", systemImage: "waveform.badge.person.crop")
+                        Label("\(AppLocalization.integer(listens)) listens in your library", systemImage: "headphones")
                     }
                 }
                 .font(.custom("Avenir Next Demi Bold", size: 12))
@@ -439,9 +439,9 @@ struct ArtistDetailView: View {
 
     @ViewBuilder private var listeningSection: some View {
         let facts: [(String, Int?)] = [
-            ("Your listens", data.userListenCount),
-            ("Public listens", data.globalListenCount),
-            ("Public listeners", data.globalListenerCount)
+            (AppLocalization.string("Your listens"), data.userListenCount),
+            (AppLocalization.string("Public listens"), data.globalListenCount),
+            (AppLocalization.string("Public listeners"), data.globalListenerCount)
         ].filter { $0.1 != nil }
         if !facts.isEmpty {
             section("Your relationship", systemImage: "person.wave.2") {
@@ -587,14 +587,17 @@ struct ArtistDetailView: View {
     }
 
     private var preferredLinks: [OpenMusicEntityDetails.Link] {
-        let order = ["Official website", "Wikipedia", "MusicBrainz Artist", "Discogs", "AllMusic", "Listen", "Last.fm"]
+        let order = [
+            AppLocalization.string("Official website"), "Wikipedia", "MusicBrainz Artist", "Discogs", "AllMusic",
+            AppLocalization.string("Listen"), "Last.fm"
+        ]
         return data.links.sorted {
             (order.firstIndex(of: $0.title) ?? order.count) < (order.firstIndex(of: $1.title) ?? order.count)
         }.prefix(8).map { $0 }
     }
 
     private func section<Content: View>(
-        _ title: String,
+        _ title: LocalizedStringKey,
         systemImage: String,
         @ViewBuilder content: () -> Content
     ) -> some View {

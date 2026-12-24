@@ -37,6 +37,10 @@ struct ListenBrainzSocialView: View {
     @State private var playlistTitle = AppLocalization.string("ListenScrobbler Picks")
     @State private var selectedSection: SocialSection = .people
     @State private var isRefreshingSocialData = false
+    @State private var isCreatingPlaylist = false
+    /// Title and recordings of the last playlist created here, to avoid making it twice.
+    @State private var createdPlaylist: [String] = []
+    @State private var playlistCreationStatus: String?
     let onOpenRecommendation: (ListenBrainzRecommendedRecording) -> Void
     let onShareRecommendation: (ListenBrainzRecommendedRecording) -> Void
     let onRecommendToFollowers: (ListenBrainzRecommendedRecording) -> Void
@@ -508,7 +512,7 @@ struct ListenBrainzSocialView: View {
             }
             Spacer()
             if let listenedAt = activity.listen.listenedAt {
-                Text(AppLocalization.date(listenedAt, date: .omitted, time: .shortened))
+                Text(ListenDate.label(for: listenedAt))
                     .font(.custom("Avenir Next Medium", size: 11))
                     .foregroundStyle(.secondary)
             }
@@ -541,6 +545,19 @@ struct ListenBrainzSocialView: View {
         .frame(width: 34, height: 34)
     }
 
+    private var playlistPicks: [ListenBrainzRecommendedRecording] {
+        Array(scrobbleService.listenBrainzRecommendations.prefix(8))
+    }
+
+    private var playlistTitleToCreate: String {
+        let title = playlistTitle.trimmingCharacters(in: .whitespacesAndNewlines)
+        return title.isEmpty ? AppLocalization.string("ListenScrobbler Picks") : title
+    }
+
+    private var playlistToCreate: [String] {
+        [playlistTitleToCreate] + playlistPicks.map(\.recordingMbid)
+    }
+
     private var playlistBuilderCard: some View {
         VStack(alignment: .leading, spacing: 10) {
             Text("Build Playlist")
@@ -551,17 +568,29 @@ struct ListenBrainzSocialView: View {
             TextField("Playlist title", text: $playlistTitle)
                 .textFieldStyle(.roundedBorder)
             Button("Create from Recommendations") {
-                let picks = Array(scrobbleService.listenBrainzRecommendations.prefix(8))
-                let title = playlistTitle.trimmingCharacters(in: .whitespacesAndNewlines)
+                let picks = playlistPicks
+                let title = playlistTitleToCreate
+                let playlist = playlistToCreate
+                isCreatingPlaylist = true
                 Task {
-                    _ = await scrobbleService.createListenBrainzPlaylist(
-                        title: title.isEmpty ? AppLocalization.string("ListenScrobbler Picks") : title,
+                    defer { isCreatingPlaylist = false }
+                    let created = await scrobbleService.createListenBrainzPlaylist(
+                        title: title,
                         from: picks
                     )
+                    if created { createdPlaylist = playlist }
+                    playlistCreationStatus = scrobbleService.listenBrainzPlaylistsStatus
                 }
             }
             .buttonStyle(.borderedProminent)
-            .disabled(scrobbleService.listenBrainzRecommendations.isEmpty)
+            .disabled(playlistPicks.isEmpty || isCreatingPlaylist || playlistToCreate == createdPlaylist)
+            if isCreatingPlaylist {
+                ProgressView().controlSize(.small)
+            } else if let playlistCreationStatus {
+                Text(playlistCreationStatus)
+                    .font(.custom("Avenir Next Medium", size: 12))
+                    .foregroundStyle(.secondary)
+            }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .appPanelStyle()

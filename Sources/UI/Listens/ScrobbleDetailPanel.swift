@@ -135,6 +135,7 @@ struct ScrobbleDetailPanel: View {
                     Image(systemName: "heart.text.square")
                 }
                 .help("Capture obsession")
+                .accessibilityLabel("Capture obsession")
             }
 
             if let artistBiographyItem {
@@ -144,6 +145,7 @@ struct ScrobbleDetailPanel: View {
                     Image(systemName: "book")
                 }
                 .help("Artist biography")
+                .accessibilityLabel("Artist biography")
             }
 
             Button {
@@ -152,6 +154,7 @@ struct ScrobbleDetailPanel: View {
                 Image(systemName: "square.and.arrow.up")
             }
             .help("Archive share")
+            .accessibilityLabel("Archive share")
         }
         .buttonStyle(.bordered)
         .fixedSize(horizontal: true, vertical: false)

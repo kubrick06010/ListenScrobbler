@@ -93,6 +93,9 @@ struct ListenActionRow: View {
     let onOpen: () -> Void
     let onShare: (ShareDraft) -> Void
     @State private var isConfirmingDelete = false
+    @State private var isUpdatingPin = false
+    /// The outcome of the last love or pin made from this row.
+    @State private var actionStatus: String?
     @State private var resolvedArtworkResolution: ArtworkResolution?
 
     var body: some View {
@@ -107,6 +110,12 @@ struct ListenActionRow: View {
                         .font(.custom("Avenir Next Regular", size: 12))
                         .foregroundStyle(.secondary)
                         .lineLimit(1)
+                    if let actionStatus = actionStatus?.nilIfBlank {
+                        Text(actionStatus)
+                            .font(.custom("Avenir Next Medium", size: 11))
+                            .foregroundStyle(.secondary)
+                            .lineLimit(2)
+                    }
                 }
             }
             .contentShape(Rectangle())
@@ -126,6 +135,7 @@ struct ListenActionRow: View {
                             currentlyLoved: loved,
                             sourceScrobbleID: sourceScrobbleID
                         )
+                        actionStatus = scrobbleService.listenBrainzFeedbackStatus
                     }
                 } label: {
                     Image(systemName: loved ? "heart.fill" : "heart")
@@ -133,10 +143,15 @@ struct ListenActionRow: View {
                 .help(loved
                     ? AppLocalization.string("Unlove on ListenBrainz")
                     : AppLocalization.string("Love on ListenBrainz"))
+                .accessibilityLabel(loved
+                    ? AppLocalization.string("Unlove on ListenBrainz")
+                    : AppLocalization.string("Love on ListenBrainz"))
                 .disabled(!scrobbleService.listenBrainzEnabled || scrobbleService.isUpdatingListenBrainzFeedback)
 
                 Button {
+                    isUpdatingPin = true
                     Task {
+                        defer { isUpdatingPin = false }
                         if isPinned {
                             _ = await scrobbleService.unpinListenBrainzCurrent()
                         } else {
@@ -147,6 +162,7 @@ struct ListenActionRow: View {
                                 recordingMbid: recordingMBID
                             )
                         }
+                        actionStatus = scrobbleService.listenBrainzPinsStatus
                     }
                 } label: {
                     Image(systemName: isPinned ? "pin.fill" : "pin")
@@ -154,7 +170,10 @@ struct ListenActionRow: View {
                 .help(isPinned
                     ? AppLocalization.string("Unpin from ListenBrainz")
                     : AppLocalization.string("Pin on ListenBrainz"))
-                .disabled(!scrobbleService.listenBrainzEnabled)
+                .accessibilityLabel(isPinned
+                    ? AppLocalization.string("Unpin from ListenBrainz")
+                    : AppLocalization.string("Pin on ListenBrainz"))
+                .disabled(!scrobbleService.listenBrainzEnabled || isUpdatingPin)
 
                 Button {
                     onShare(shareDraft)
@@ -162,6 +181,7 @@ struct ListenActionRow: View {
                     Image(systemName: "square.and.arrow.up")
                 }
                 .help("Archive share")
+                .accessibilityLabel("Archive share")
 
                 Button(role: .destructive) {
                     isConfirmingDelete = true
@@ -171,13 +191,15 @@ struct ListenActionRow: View {
                 .help(canDeleteListen
                     ? AppLocalization.string("Delete from ListenBrainz")
                     : AppLocalization.string("ListenBrainz deletion needs a listen timestamp and recording MSID"))
+                .accessibilityLabel("Delete from ListenBrainz")
                 .disabled(!canDeleteListen)
 
                 Text(nowPlaying
                     ? AppLocalization.string("Now")
-                    : (playedAt.map { AppLocalization.date($0, date: .omitted, time: .shortened) } ?? "-"))
+                    : (playedAt.map { ListenDate.label(for: $0) } ?? "-"))
                     .font(.custom("Avenir Next Regular", size: 11))
                     .foregroundStyle(.secondary)
+                    .lineLimit(1)
                     .frame(minWidth: 42, alignment: .trailing)
             }
             .buttonStyle(.plain)

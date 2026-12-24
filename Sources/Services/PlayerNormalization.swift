@@ -27,6 +27,12 @@ struct PlayerMetadata {
 
 protocol PlayerMetadataProviding {
     func fetchMetadata(for sourceApp: String) -> PlayerMetadata?
+    /// Whether the last lookup failed because macOS denied Automation access.
+    func isAutomationDenied(for sourceApp: String) -> Bool
+}
+
+extension PlayerMetadataProviding {
+    func isAutomationDenied(for sourceApp: String) -> Bool { false }
 }
 
 enum PlayerNotificationNormalizer {
@@ -34,6 +40,34 @@ enum PlayerNotificationNormalizer {
         from info: [AnyHashable: Any],
         sourceApp: String,
         metadataProvider: PlayerMetadataProviding?,
+        now: () -> Date = Date.init
+    ) -> PlayerEvent? {
+        let fallback = needsMetadataLookup(for: info, sourceApp: sourceApp)
+            ? metadataProvider?.fetchMetadata(for: sourceApp)
+            : nil
+        return event(from: info, sourceApp: sourceApp, fallback: fallback, now: now)
+    }
+
+    /// Whether asking the player could add something the notification lacks.
+    /// Only Spotify exposes an artwork URL, so its absence is no reason to ask
+    /// Apple Music.
+    static func needsMetadataLookup(for info: [AnyHashable: Any], sourceApp: String) -> Bool {
+        switch normalizedState(from: info) {
+        case .paused, .stopped:
+            return false
+        case .playing, .unknown:
+            return title(from: info) == nil
+                || artist(from: info) == nil
+                || album(from: info) == nil
+                || durationSeconds(from: info) == nil
+                || (sourceApp == "Spotify" && artworkURL(from: info) == nil)
+        }
+    }
+
+    static func event(
+        from info: [AnyHashable: Any],
+        sourceApp: String,
+        fallback: PlayerMetadata?,
         now: () -> Date = Date.init
     ) -> PlayerEvent? {
         let state = normalizedState(from: info)
@@ -46,22 +80,20 @@ enum PlayerNotificationNormalizer {
             break
         }
 
-        var title = firstString(in: info, keys: ["Name", "Track Name", "itemName", "title"]) ?? ""
-        var artist = firstString(in: info, keys: ["Artist", "artist"]) ?? ""
-        var album = firstString(in: info, keys: ["Album", "album"])
+        var title = title(from: info) ?? ""
+        var artist = artist(from: info) ?? ""
+        var album = album(from: info)
         var duration = durationSeconds(from: info) ?? 0
-        var artworkURL = firstString(
-            in: info,
-            keys: ["Artwork URL", "ArtworkURL", "artworkURL", "artworkUrl", "Album Artwork URL"]
-        )
+        var artworkURL = artworkURL(from: info)
 
-        if (title.isEmpty || artist.isEmpty || artworkURL?.nilIfBlank == nil),
-           let fallback = metadataProvider?.fetchMetadata(for: sourceApp) {
+        // The lookup describes whatever is playing by the time it runs, which
+        // after a quick skip is no longer the track in this notification.
+        if let fallback, title.isEmpty || title == fallback.title {
             if title.isEmpty { title = fallback.title }
             if artist.isEmpty { artist = fallback.artist }
-            if album == nil || album?.isEmpty == true { album = fallback.album }
+            if album == nil { album = fallback.album }
             if duration == 0 { duration = fallback.duration }
-            if artworkURL?.nilIfBlank == nil { artworkURL = fallback.artworkURL }
+            if artworkURL == nil { artworkURL = fallback.artworkURL }
         }
 
         guard !title.isEmpty, !artist.isEmpty else {
@@ -78,7 +110,7 @@ enum PlayerNotificationNormalizer {
                 duration: duration,
                 startedAt: now(),
                 sourceApp: sourceApp,
-                artworkURL: artworkURL?.nilIfBlank
+                artworkURL: artworkURL
             )
         )
     }
@@ -104,6 +136,25 @@ enum PlayerNotificationNormalizer {
         }
     }
 
+    private static func title(from info: [AnyHashable: Any]) -> String? {
+        firstString(in: info, keys: ["Name", "Track Name", "itemName", "title"])
+    }
+
+    private static func artist(from info: [AnyHashable: Any]) -> String? {
+        firstString(in: info, keys: ["Artist", "artist"])
+    }
+
+    private static func album(from info: [AnyHashable: Any]) -> String? {
+        firstString(in: info, keys: ["Album", "album"])
+    }
+
+    private static func artworkURL(from info: [AnyHashable: Any]) -> String? {
+        firstString(
+            in: info,
+            keys: ["Artwork URL", "ArtworkURL", "artworkURL", "artworkUrl", "Album Artwork URL"]
+        )?.nilIfBlank
+    }
+
     private static func firstString(in info: [AnyHashable: Any], keys: [String]) -> String? {
         for key in keys {
             if let value = info[key] as? String, !value.isEmpty {
@@ -116,15 +167,14 @@ enum PlayerNotificationNormalizer {
         return nil
     }
 
+    /// Both players report milliseconds in their notifications: Apple Music as
+    /// "Total Time" and Spotify as "Duration". Streams have no duration.
     private static func durationSeconds(from info: [AnyHashable: Any]) -> TimeInterval? {
-        let candidates = ["Total Time", "Duration", "duration"]
-        for key in candidates {
-            if let number = info[key] as? NSNumber {
-                let v = number.doubleValue
-                return v > 1000 ? v / 1000.0 : v
-            }
-            if let text = info[key] as? String, let v = Double(text) {
-                return v > 1000 ? v / 1000.0 : v
+        for key in ["Total Time", "Duration", "duration"] {
+            let milliseconds = (info[key] as? NSNumber)?.doubleValue
+                ?? (info[key] as? String).flatMap(Double.init)
+            if let milliseconds, milliseconds.isFinite, milliseconds > 0 {
+                return milliseconds / 1000
             }
         }
         return nil
