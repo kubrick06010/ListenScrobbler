@@ -9,7 +9,7 @@ public enum DesktopEntry {
     listenscrobbler — headless ListenBrainz scrobbler (experimental desktop port)
 
     USAGE
-      listenscrobbler login <token>        Validate and store a ListenBrainz user token
+      listenscrobbler login                Ask for a ListenBrainz user token, check it and store it
       listenscrobbler logout               Forget the stored token
       listenscrobbler status               Show account, queue and platform status
       listenscrobbler doctor               Check the platform media-session helper
@@ -17,7 +17,8 @@ public enum DesktopEntry {
       listenscrobbler submit --artist A --title T [--album X] [--duration SECONDS]
       listenscrobbler parse                Read snapshot lines on stdin, print events (debug)
 
-    The token can also be provided with LISTENBRAINZ_TOKEN.
+    `login` reads the token from standard input, so it can also be piped in. The
+    token can also be provided with LISTENBRAINZ_TOKEN.
     """
 
     public static func run(arguments: [String]) async -> Int32 {
@@ -27,31 +28,51 @@ public enum DesktopEntry {
 
         switch command {
         case "login":
-            guard let token = args.first?.nilIfBlank else {
-                fail("usage: listenscrobbler login <token>")
+            guard args.isEmpty else {
+                fail("""
+                The token is no longer accepted as an argument, because arguments stay in the shell
+                history and other programs can see them. Consider resetting the token you just typed at
+                https://listenbrainz.org/settings/, then run `listenscrobbler login` and paste the new one.
+                """)
+                return 64
+            }
+            guard let token = SecretPrompt.readLine(prompt: "ListenBrainz user token: ")?
+                .trimmingCharacters(in: .whitespacesAndNewlines).nilIfBlank else {
+                fail("no token given; copy yours from https://listenbrainz.org/settings/")
                 return 64
             }
             do {
-                try service.update(settings: enabledSettings(service.settings), token: token)
-                let validation = try await service.validate()
-                print("Logged in as \(validation.username ?? "?").")
+                let username = try await logIn(token: token, service: service)
+                print("Logged in as \(username ?? "?"). Restart `listenscrobbler run` if it is active.")
+                if tokenFromEnvironment != nil {
+                    print("LISTENBRAINZ_TOKEN is set and will be used instead of this token.")
+                }
                 return 0
             } catch {
-                service.clear()
-                fail("login failed: \(error.localizedDescription)")
+                fail("login failed, nothing was changed: \(error.localizedDescription)")
                 return 1
             }
 
         case "logout":
             service.clear()
+            guard service.token == nil || tokenFromEnvironment != nil else {
+                fail("the stored token could not be removed")
+                return 1
+            }
             print("Token removed.")
+            if tokenFromEnvironment != nil {
+                print("LISTENBRAINZ_TOKEN is still set and will be used.")
+            }
+            let pending = await makeSubmitter(service: service).summary().pending.count
+            if pending > 0 {
+                print("\(pending) pending listen(s) are kept until you log in again.")
+            }
             return 0
 
         case "status":
-            let submitter = makeSubmitter(service: service)
             print("platform:  \(DesktopPlatformSupport.platformName)")
-            print("account:   \(service.token == nil ? "not logged in" : (service.settings.username ?? "token stored"))")
-            print("queue:     \(await submitter.pendingCount()) pending listen(s)")
+            print("account:   \(accountDescription(service))")
+            queueReport(await makeSubmitter(service: service).summary()).forEach { print($0) }
             DesktopPlatformSupport.diagnostics().forEach { print("player:    \($0)") }
             return 0
 
@@ -62,11 +83,15 @@ public enum DesktopEntry {
         case "run":
             let dryRun = args.contains("--dry-run")
             guard dryRun || service.isReadyForListenSubmission else {
-                fail("not logged in: run `listenscrobbler login <token>` or set LISTENBRAINZ_TOKEN")
+                fail("not logged in: run `listenscrobbler login` or set LISTENBRAINZ_TOKEN")
                 return 1
             }
             guard let source = DesktopPlatformSupport.defaultPlayerSource() else {
                 fail("no media-session adapter for \(DesktopPlatformSupport.platformName) yet")
+                return 1
+            }
+            guard dryRun || acquireDaemonLock(in: ScrobbleQueueStore().queueFileURL.deletingLastPathComponent()) else {
+                fail("another `listenscrobbler run` is active")
                 return 1
             }
             log("listening via \(source.name) (\(DesktopPlatformSupport.platformName))\(dryRun ? ", dry run" : "")")
@@ -86,14 +111,14 @@ public enum DesktopEntry {
                 title: title,
                 artist: artist,
                 album: value(of: "--album", in: args),
-                duration: value(of: "--duration", in: args).flatMap(Double.init) ?? 0,
+                duration: value(of: "--duration", in: args).flatMap(Double.init).flatMap { $0.isFinite ? $0 : nil } ?? 0,
                 startedAt: Date(),
                 sourceApp: "listenscrobbler CLI"
             )
             do {
                 try await service.submitListen(track)
-                print(service.isReadyForListenSubmission ? "Submitted." : "Not logged in; nothing sent.")
-                return service.isReadyForListenSubmission ? 0 : 1
+                print("Submitted.")
+                return 0
             } catch {
                 fail("submit failed: \(error.localizedDescription)")
                 return 1
@@ -103,7 +128,7 @@ public enum DesktopEntry {
             var normalizer = PlayerSnapshotNormalizer()
             var session = DesktopScrobbleSession()
             while let line = readLine() {
-                guard let snapshot = PlayerSnapshot(line: line) else {
+                guard let snapshot = normalizer.snapshot(forLine: line) else {
                     print("ignored: \(line)")
                     continue
                 }
@@ -122,9 +147,60 @@ public enum DesktopEntry {
 
     // MARK: - Helpers
 
+    /// Checks the token before replacing the stored one.
+    static func logIn(token: String, service: ListenBrainzService) async throws -> String? {
+        let validation = try await service.validate(candidateToken: token)
+        try service.update(settings: service.settings, token: token)
+        var settings = enabledSettings(service.settings)
+        settings.username = validation.username
+        try service.update(settings: settings, token: nil)
+        return validation.username
+    }
+
+    static func queueReport(_ summary: DesktopSubmitter.QueueSummary) -> [String] {
+        var lines = ["queue:     \(summary.pending.count) pending listen(s)"]
+        if let error = summary.pending.compactMap(\.lastError).last {
+            lines.append("           last error: \(error)")
+        }
+        for (owner, jobs) in Dictionary(grouping: summary.otherAccounts, by: { $0.owner ?? "?" }).sorted(by: { $0.key < $1.key }) {
+            lines.append("held:      \(jobs.count) listen(s) heard as \(owner), sent when that account logs in")
+        }
+        for job in summary.rejected {
+            lines.append("refused:   \(printable(job.track.artist)) — \(printable(job.track.title)): \(job.lastError ?? "?")")
+        }
+        if summary.storage.isSavingBlocked {
+            lines.append("warning:   the queue file cannot be written")
+        }
+        for file in summary.storage.unreadableQueueFiles {
+            lines.append("warning:   listens that could not be read are kept in \(file.path)")
+        }
+        return lines
+    }
+
+    private static func accountDescription(_ service: ListenBrainzService) -> String {
+        if tokenFromEnvironment != nil { return "token from LISTENBRAINZ_TOKEN" }
+        return service.token == nil ? "not logged in" : (service.settings.username ?? "token stored")
+    }
+
+    /// Two daemons would count every listen twice. Held until the process ends.
+    static func acquireDaemonLock(in directory: URL) -> Bool {
+#if os(Windows)
+        return true
+#else
+        let descriptor = open(directory.appendingPathComponent("daemon.lock").path, O_RDWR | O_CREAT | O_CLOEXEC, 0o600)
+        guard descriptor >= 0 else { return true }
+        return flock(descriptor, LOCK_EX | LOCK_NB) == 0 || errno != EWOULDBLOCK
+#endif
+    }
+
+    /// Titles come from web pages too; keep control sequences out of terminals.
+    static func printable(_ text: String) -> String {
+        String(String.UnicodeScalarView(text.unicodeScalars.map { $0.properties.generalCategory == .control ? " " : $0 }))
+    }
+
     private static func makeService() -> ListenBrainzService {
         let settingsStore = ListenBrainzSettingsStore(tokenStore: EnvironmentTokenStore())
-        if ProcessInfo.processInfo.environment["LISTENBRAINZ_TOKEN"]?.nilIfBlank != nil,
+        if tokenFromEnvironment != nil,
            !settingsStore.load().isEnabled {
             settingsStore.save(enabledSettings(settingsStore.load()))
         }
@@ -135,6 +211,8 @@ public enum DesktopEntry {
         DesktopSubmitter(
             listenBrainz: service,
             queueStore: ScrobbleQueueStore(),
+            // The stored user name says nothing about a token from outside.
+            accountName: { tokenFromEnvironment == nil ? service.settings.username : nil },
             dryRun: dryRun,
             log: { log($0) }
         )
@@ -155,13 +233,16 @@ public enum DesktopEntry {
 
     static func log(_ message: String) {
         let stamp = ISO8601DateFormatter().string(from: Date())
-        print("[\(stamp)] \(message)")
-        fflush(stdout)
+        try? FileHandle.standardOutput.write(contentsOf: Data("[\(stamp)] \(printable(message))\n".utf8))
     }
 
     private static func fail(_ message: String) {
         FileHandle.standardError.write(Data((message + "\n").utf8))
     }
+}
+
+private var tokenFromEnvironment: String? {
+    ProcessInfo.processInfo.environment["LISTENBRAINZ_TOKEN"]?.nilIfBlank
 }
 
 /// `LISTENBRAINZ_TOKEN` wins over the stored file so headless services (systemd,
@@ -170,10 +251,7 @@ private struct EnvironmentTokenStore: ListenBrainzTokenStoring {
     private let fileStore = ListenBrainzTokenStore()
 
     func readToken() throws -> String? {
-        if let token = ProcessInfo.processInfo.environment["LISTENBRAINZ_TOKEN"]?.nilIfBlank {
-            return token
-        }
-        return try fileStore.readToken()
+        try tokenFromEnvironment ?? fileStore.readToken()
     }
 
     func saveToken(_ token: String) throws { try fileStore.saveToken(token) }

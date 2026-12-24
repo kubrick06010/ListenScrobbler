@@ -135,6 +135,7 @@ targets:
           - Fixtures
           - README.md
           - UI
+          - Desktop
       - path: Tests/Fixtures
         buildPhase: resources
     dependencies:
