@@ -133,6 +133,9 @@ struct ListenActionRow: View {
                 .help(loved
                     ? AppLocalization.string("Unlove on ListenBrainz")
                     : AppLocalization.string("Love on ListenBrainz"))
+                .accessibilityLabel(loved
+                    ? AppLocalization.string("Unlove on ListenBrainz")
+                    : AppLocalization.string("Love on ListenBrainz"))
                 .disabled(!scrobbleService.listenBrainzEnabled || scrobbleService.isUpdatingListenBrainzFeedback)
 
                 Button {
@@ -154,6 +157,9 @@ struct ListenActionRow: View {
                 .help(isPinned
                     ? AppLocalization.string("Unpin from ListenBrainz")
                     : AppLocalization.string("Pin on ListenBrainz"))
+                .accessibilityLabel(isPinned
+                    ? AppLocalization.string("Unpin from ListenBrainz")
+                    : AppLocalization.string("Pin on ListenBrainz"))
                 .disabled(!scrobbleService.listenBrainzEnabled)
 
                 Button {
@@ -162,6 +168,7 @@ struct ListenActionRow: View {
                     Image(systemName: "square.and.arrow.up")
                 }
                 .help("Archive share")
+                .accessibilityLabel("Archive share")
 
                 Button(role: .destructive) {
                     isConfirmingDelete = true
@@ -171,6 +178,7 @@ struct ListenActionRow: View {
                 .help(canDeleteListen
                     ? AppLocalization.string("Delete from ListenBrainz")
                     : AppLocalization.string("ListenBrainz deletion needs a listen timestamp and recording MSID"))
+                .accessibilityLabel("Delete from ListenBrainz")
                 .disabled(!canDeleteListen)
 
                 Text(nowPlaying

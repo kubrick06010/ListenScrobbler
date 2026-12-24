@@ -292,9 +292,9 @@ struct ArtistSummaryCard: View {
             if let listens = data.userListenCount {
                 Group {
                     if listens == 1 {
-                        Label("1 listen in your library", systemImage: "waveform.badge.person.crop")
+                        Label("1 listen in your library", systemImage: "headphones")
                     } else {
-                        Label("\(AppLocalization.integer(listens)) listens in your library", systemImage: "waveform.badge.person.crop")
+                        Label("\(AppLocalization.integer(listens)) listens in your library", systemImage: "headphones")
                     }
                 }
                 .font(.custom("Avenir Next Demi Bold", size: 12))

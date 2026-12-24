@@ -334,6 +334,7 @@ struct ChartsView: View {
             }
             .buttonStyle(.bordered)
             .help("Refresh ListenBrainz charts")
+            .accessibilityLabel("Refresh ListenBrainz charts")
         }
     }
 

@@ -5,6 +5,7 @@ import UniformTypeIdentifiers
 
 struct DashboardView: View {
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.openURL) private var openURL
     @EnvironmentObject private var scrobbleService: ScrobbleService
     @State private var moodPalette = DashboardMoodPalette.fallback
@@ -82,7 +83,7 @@ struct DashboardView: View {
                             RoundedRectangle(cornerRadius: 16, style: .continuous)
                                 .strokeBorder(cardBorderColor, lineWidth: 1)
                         )
-                        .animation(.easeInOut(duration: 0.45), value: moodPalette)
+                        .animation(reduceMotion ? nil : .easeInOut(duration: 0.45), value: moodPalette)
                     } else {
                         dashboardEmptyState
                     }
@@ -99,7 +100,7 @@ struct DashboardView: View {
                 artworkURL: dashboardHeroImageURL
             )
             await MainActor.run {
-                withAnimation(.easeInOut(duration: 0.55)) {
+                withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.55)) {
                     moodPalette = palette
                 }
             }
@@ -298,6 +299,9 @@ struct DashboardView: View {
                 .help(scrobbleService.listenBrainzCurrentTrackLoved
                     ? AppLocalization.string("Unlove on ListenBrainz")
                     : AppLocalization.string("Love on ListenBrainz"))
+                .accessibilityLabel(scrobbleService.listenBrainzCurrentTrackLoved
+                    ? AppLocalization.string("Unlove on ListenBrainz")
+                    : AppLocalization.string("Love on ListenBrainz"))
                 .foregroundStyle(scrobbleService.listenBrainzCurrentTrackLoved ? .pink : .secondary)
 
                 Button {
@@ -306,6 +310,7 @@ struct DashboardView: View {
                     Image(systemName: "heart.text.square")
                 }
                 .help("Capture obsession")
+                .accessibilityLabel("Capture obsession")
                 .foregroundStyle(.secondary)
 
                 Button {
@@ -314,6 +319,7 @@ struct DashboardView: View {
                     Image(systemName: "square.and.arrow.up")
                 }
                 .help("Archive share")
+                .accessibilityLabel("Archive share")
                 .foregroundStyle(.secondary)
             }
             .buttonStyle(.plain)
@@ -568,7 +574,7 @@ struct DashboardView: View {
             HTMLSummaryText(rawHTML: information.summary, fontSize: fontSize)
                 .fixedSize(horizontal: false, vertical: true)
             if let sourceURL = information.sourceURL {
-                Button("Fuente: \(editorialProviderTitle(information.provider))") {
+                Button("Source: \(editorialProviderTitle(information.provider))") {
                     openURL(sourceURL)
                 }
                 .buttonStyle(.link)

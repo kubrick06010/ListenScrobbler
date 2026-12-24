@@ -112,6 +112,18 @@ struct ListeningClockView: View {
                 }
                 .frame(width: chartSize, height: chartSize)
                 .frame(maxWidth: .infinity)
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel("Listening clock")
+                .accessibilityChildren {
+                    VStack {
+                        ForEach(0..<24, id: \.self) { hour in
+                            Rectangle()
+                                .accessibilityElement()
+                                .accessibilityLabel(String(format: "%02d:00", hour))
+                                .accessibilityValue(accessibilityValue(for: hour))
+                        }
+                    }
+                }
 
                 HStack(spacing: 14) {
                     legendSwatch(color: accent, label: "Current")
@@ -125,6 +137,12 @@ struct ListeningClockView: View {
 
     private func value(for hour: Int, in source: [Int]) -> Int {
         source.indices.contains(hour) ? source[hour] : 0
+    }
+
+    private func accessibilityValue(for hour: Int) -> String {
+        let current = AppLocalization.integer(value(for: hour, in: thisWeek))
+        let previous = AppLocalization.integer(value(for: hour, in: comparison))
+        return "\(AppLocalization.string("Current")): \(current), \(AppLocalization.string("Comparison")): \(previous)"
     }
 
     private func normalized(_ value: Int) -> CGFloat {

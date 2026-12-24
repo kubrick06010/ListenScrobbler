@@ -40,6 +40,8 @@ struct ListeningActivityChartView: View {
                 .interpolationMethod(.monotone)
                 .lineStyle(StrokeStyle(lineWidth: 2.2, lineCap: .round, lineJoin: .round))
                 .foregroundStyle(Color.accentColor.opacity(0.92))
+                // The area marks already describe the same values.
+                .accessibilityHidden(true)
             }
             .chartXAxis {
                 AxisMarks(values: Array(entries.indices.filter { $0.isMultiple(of: labelStride) })) { value in
