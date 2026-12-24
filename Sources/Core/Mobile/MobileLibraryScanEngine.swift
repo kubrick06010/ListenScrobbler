@@ -183,7 +183,7 @@ public struct MobileLibraryScanEngine {
         // Items that failed before go last, so one that ListenBrainz refuses
         // every time cannot hold up the others.
         let items = queue
-            .filter { $0.belongs(to: accountName) }
+            .filter { $0.belongs(to: accountName) && $0.isRefused != true }
             .sorted { ($0.attempts, $0.createdAt, $0.id) < ($1.attempts, $1.createdAt, $1.id) }
         var submittedIDs: Set<String> = []
         var alreadySubmittedIDs: Set<String> = []
@@ -241,6 +241,9 @@ public struct MobileLibraryScanEngine {
                 }
                 lastError = error.localizedDescription
                 queue[index].recordFailure(error.localizedDescription)
+                if case MobileListeningError.listenRefused = error {
+                    queue[index].isRefused = true
+                }
                 try pendingStore.save(queue)
                 if Self.affectsEveryItem(error) { break }
             }

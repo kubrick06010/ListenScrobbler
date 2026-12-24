@@ -6,6 +6,7 @@ protocol MobileListenBrainzClient {
     func update(settings: ListenBrainzSettings, token: String?) throws
     func clear()
     func validate() async throws -> ListenBrainzValidation
+    func validate(token: String, baseURL: URL) async throws -> ListenBrainzValidation
     func fetchRecentListens(username: String, count: Int) async throws -> [ListenBrainzListen]
     func fetchCurrentPin(username: String) async throws -> ListenBrainzPinnedRecording?
     func deleteListen(listenedAt: Date, recordingMsid: String) async throws
@@ -29,7 +30,7 @@ protocol MobileListenBrainzClient {
     func fetchFollowing(username: String) async throws -> [String]
     func fetchSimilarUsers(username: String, count: Int) async throws -> [ListenBrainzSimilarUser]
     func fetchSocialListenActivity(usernames: [String], countPerUser: Int) async throws -> [ListenBrainzSocialListen]
-    func submitListen(_ track: Track) async throws
+    func submitListenReportingFailure(_ track: Track) async throws
 }
 
 extension ListenBrainzService: MobileListenBrainzClient {}
@@ -573,30 +574,12 @@ public final class MobileListeningStore: ObservableObject {
         session += 1
         let session = session
         let previousSettings = settingsStore.load()
-        let previousToken = settingsStore.token()
         connectionState = .loading
 
         let failure: String
         do {
-            // Validation uses the saved token. Until it succeeds the token is
-            // stored without a username, so an interrupted attempt can never
-            // pair it with the previous account.
-            try listenBrainz.update(
-                settings: ListenBrainzSettings(
-                    isEnabled: true,
-                    submitNowPlaying: true,
-                    submitListens: true,
-                    baseURL: baseURL,
-                    username: nil
-                ),
-                token: trimmedToken
-            )
-
-            let validation = try await listenBrainz.validate()
-            guard session == self.session else {
-                discardAbandonedConnection()
-                return false
-            }
+            let validation = try await listenBrainz.validate(token: trimmedToken, baseURL: baseURL)
+            guard session == self.session else { return false }
 
             if validation.isValid, let username = Self.nonBlank(validation.username) {
                 try listenBrainz.update(
@@ -626,26 +609,11 @@ public final class MobileListeningStore: ObservableObject {
             failure = validation.message
         } catch {
             logger.error("ListenBrainz connect failed: \(Self.kind(of: error), privacy: .public) \(error.localizedDescription, privacy: .private)")
-            guard session == self.session else {
-                discardAbandonedConnection()
-                return false
-            }
+            guard session == self.session else { return false }
             failure = error.localizedDescription
         }
 
-        guard let previousToken else {
-            listenBrainz.clear()
-            reportConnectFailure(failure, previousState: .disconnected)
-            return false
-        }
-        do {
-            try listenBrainz.update(settings: previousSettings, token: previousToken)
-            reportConnectFailure(failure, previousState: previousState)
-        } catch {
-            // The saved token is now the refused one; do not use it.
-            listenBrainz.clear()
-            reportConnectFailure(failure, previousState: .disconnected)
-        }
+        reportConnectFailure(failure, previousState: previousState)
         return false
     }
 
@@ -658,13 +626,6 @@ public final class MobileListeningStore: ObservableObject {
             connectionIssue = nil
         }
         updateWidgetSnapshot()
-    }
-
-    /// Validating saves the username, so a disconnect that happened meanwhile
-    /// has to be repeated.
-    private func discardAbandonedConnection() {
-        guard connectionState == .disconnected else { return }
-        listenBrainz.clear()
     }
 
     public func disconnect() {
@@ -1234,11 +1195,16 @@ public final class MobileListeningStore: ObservableObject {
         )
         let session = session
         do {
-            try await listenBrainz.submitListen(track)
+            try await listenBrainz.submitListenReportingFailure(track)
         } catch {
+            let failure = error as? ListenBrainzRequestFailure
+            let error = failure?.error ?? error
             logger.error("Mobile scrobble submit failed: \(Self.kind(of: error), privacy: .public) \(error.localizedDescription, privacy: .private)")
             if session == self.session {
                 noteRejectedToken(error)
+            }
+            if failure?.isPermanentRejection == true {
+                throw MobileListeningError.listenRefused(error.localizedDescription)
             }
             throw error
         }
@@ -1443,6 +1409,8 @@ public enum MobileListeningError: LocalizedError, Equatable {
     /// The listen is older than the history ListenBrainz returns.
     case historyUnavailable
     case futureListen
+    /// ListenBrainz will never accept this listen. Carries its explanation.
+    case listenRefused(String)
 
     public var errorDescription: String? {
         switch self {
@@ -1452,6 +1420,8 @@ public enum MobileListeningError: LocalizedError, Equatable {
             return AppLocalization.string("Could not check whether ListenBrainz already has this listen.")
         case .futureListen:
             return AppLocalization.string("The listening time is in the future.")
+        case let .listenRefused(message):
+            return message
         }
     }
 }

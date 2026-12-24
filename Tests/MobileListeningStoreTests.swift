@@ -42,7 +42,7 @@ final class MobileListeningStoreTests: XCTestCase {
         XCTAssertEqual(store.recentListens.map(\.trackName), ["Sketch for Summer"])
         XCTAssertEqual(store.recentListens.first?.recordingMSID, "msid-1")
         XCTAssertEqual(store.currentPin?.trackName, "Otis")
-        XCTAssertEqual(client.updatedTokens, ["token", "token"])
+        XCTAssertEqual(client.updatedTokens, ["token"])
         XCTAssertEqual(client.recentListenRefreshUsernames, ["open-user"])
         XCTAssertEqual(client.pinRefreshUsernames, ["open-user"])
     }
@@ -660,18 +660,41 @@ final class MobileListeningStoreTests: XCTestCase {
         XCTAssertEqual(store.connectionIssue, "offline")
     }
 
-    func testAnUnverifiedTokenIsNeverStoredWithThePreviousAccount() async {
+    func testNothingIsSavedUntilTheNewTokenIsValidated() async {
         let settingsStore = makeSettingsStore(username: "open-user", token: "good")
         let client = FakeMobileListenBrainzClient(settingsStore: settingsStore)
         let store = makeStore(settingsStore, client)
-        var usernameWhileValidating: String?? = .none
-        client.onValidate = { usernameWhileValidating = .some(settingsStore.load().username) }
+        var whileValidating: [String?] = []
+        client.onValidate = { whileValidating = [settingsStore.token(), settingsStore.load().username] }
         client.validation = ListenBrainzValidation(isValid: true, username: "other", message: "ok")
 
         await store.connect(token: "other-token", baseURL: URL(string: "https://lb.example")!)
 
-        XCTAssertEqual(usernameWhileValidating, .some(nil))
+        XCTAssertEqual(whileValidating, ["good", "open-user"])
+        XCTAssertEqual(settingsStore.token(), "other-token")
         XCTAssertEqual(settingsStore.load().username, "other")
+    }
+
+    func testARefusedListenIsReportedApartFromTemporaryFailures() async throws {
+        let settingsStore = makeSettingsStore(username: "open-user", token: "good")
+        let client = FakeMobileListenBrainzClient(settingsStore: settingsStore)
+        let store = makeStore(settingsStore, client)
+        let candidate = MobileScrobbleCandidate(
+            title: "T", artist: "A", album: nil, duration: 200,
+            listenedAt: Date(timeIntervalSince1970: 1_000), source: "Music Library"
+        )
+        func submissionError(_ failure: ListenBrainzRequestFailure) async -> Error? {
+            client.submitError = failure
+            do { try await store.submitScrobble(candidate); return nil } catch { return error }
+        }
+
+        let refused = await submissionError(
+            ListenBrainzRequestFailure(error: .api(message: "bad"), statusCode: 400, isPermanentRejection: true)
+        )
+        XCTAssertEqual(refused as? MobileListeningError, .listenRefused("bad"))
+        let temporary = await submissionError(ListenBrainzRequestFailure(error: .api(message: "down"), statusCode: 503))
+        XCTAssertEqual(temporary as? ListenBrainzError, .api(message: "down"))
+        XCTAssertEqual(store.connectionState, .connected(username: "open-user"))
     }
 
     func testAFailedFirstConnectionLeavesNoToken() async {
@@ -1002,6 +1025,10 @@ private final class FakeMobileListenBrainzClient: MobileListenBrainzClient {
         settingsStore.clearToken()
     }
 
+    func validate(token: String, baseURL: URL) async throws -> ListenBrainzValidation {
+        try await validate()
+    }
+
     func validate() async throws -> ListenBrainzValidation {
         await onValidate?()
         if let validationError { throw validationError }
@@ -1108,7 +1135,7 @@ private final class FakeMobileListenBrainzClient: MobileListenBrainzClient {
         return socialListens
     }
 
-    func submitListen(_ track: Track) async throws {
+    func submitListenReportingFailure(_ track: Track) async throws {
         if let submitError { throw submitError }
         submittedTracks.append(track)
     }

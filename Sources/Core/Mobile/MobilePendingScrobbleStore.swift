@@ -12,6 +12,9 @@ public struct MobilePendingScrobble: Codable, Equatable, Identifiable {
     public var lastError: String?
     public var createdAt: Date
     public var updatedAt: Date
+    /// ListenBrainz refused this listen for good. It stays visible but is not
+    /// sent again. Optional because older queues do not have it.
+    public var isRefused: Bool?
 
     public init(
         libraryItemID: String,

@@ -547,7 +547,17 @@ final class ListenBrainzService {
 
     func validate() async throws -> ListenBrainzValidation {
         guard let token else { throw ListenBrainzError.missingToken }
-        let url = settings.baseURL.appendingPathComponent("1/validate-token")
+        let validation = try await validate(token: token, baseURL: settings.baseURL)
+        var updated = settings
+        updated.username = validation.username
+        settingsStore.save(updated)
+        return validation
+    }
+
+    /// Checks a token without saving anything, so trying a new one can never
+    /// cost the user the one that works.
+    func validate(token: String, baseURL: URL) async throws -> ListenBrainzValidation {
+        let url = baseURL.appendingPathComponent("1/validate-token")
         var request = URLRequest(url: url)
         request.setValue("Token \(token)", forHTTPHeaderField: "Authorization")
 
@@ -557,9 +567,6 @@ final class ListenBrainzService {
         guard decoded.valid else {
             throw ListenBrainzError.invalidToken
         }
-        var updated = settings
-        updated.username = decoded.userName
-        settingsStore.save(updated)
         return ListenBrainzValidation(
             isValid: true,
             username: decoded.userName,

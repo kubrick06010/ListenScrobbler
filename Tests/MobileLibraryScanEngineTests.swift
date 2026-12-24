@@ -211,6 +211,18 @@ final class MobileLibraryScanEngineTests: XCTestCase {
         XCTAssertEqual(pendingStore.items.map(\.candidate.title), ["Refused"])
     }
 
+    func testAListenRefusedForGoodIsKeptButNotSentAgain() async throws {
+        givenBaseline()
+        pendingStore.items = [pending("Refused", listenedAt: 3_000)]
+        listenBrainz.submitError = { _ in MobileListeningError.listenRefused("Invalid listen") }
+
+        _ = try await engine().retryPending()
+        _ = try await engine().retryPending()
+
+        XCTAssertEqual(listenBrainz.attempted, ["Refused"])
+        XCTAssertEqual(pendingStore.items.map(\.lastError), ["Invalid listen"])
+    }
+
     func testAConnectionFailureEndsThePassAndTheFailedItemWaitsBehindTheOthers() async throws {
         // Given two listens and a server that drops the connection on the first.
         givenBaseline()
