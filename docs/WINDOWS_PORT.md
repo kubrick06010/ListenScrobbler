@@ -53,16 +53,22 @@ layer-by-layer table. The shared commit is identical on both branches.
     first error (`$ErrorActionPreference = 'Stop'`), so this output means WinRT
     type projection and `GlobalSystemMediaTransportControlsSessionManager.RequestAsync()`
     both succeeded.
-- **GNU/Linux container:** the same package incl. the Windows adapter builds,
-  and 88 tests pass. The adapter is written as plain Swift, so it compiles and is
-  tested everywhere; only its selection is `#if os(Windows)`.
+- **End to end on `windows-latest` (2026-12-24)**
+  ([run 51508023233](https://github.com/kubrick06010/ListenScrobbler/actions/runs/51508023233)):
+  `script/windows_e2e.ps1` plays through a simulated media session against a
+  local stand-in for ListenBrainz. Login through a pipe, a pause, a server that
+  is down, a change of account and a restart all behave: each listen arrives
+  once, for the account that heard it.
+- The adapter is written as plain Swift, so its tests also run on macOS; only its
+  selection is `#if os(Windows)`. An earlier version of this page reported 88
+  tests passing in a GNU/Linux container. `script/linux_test.sh` was executing
+  none of them at the time, so that result did not count. The script is fixed,
+  but this branch has not been run again on Linux.
 - First CI run failed at link time: the targets `ListenScrobbler` and
   `listenscrobbler` differ only by case and shared a build directory on NTFS.
   Fixed by renaming the executable target to `ListenScrobblerCLI`.
-- **Not verified yet:** real playback (Spotify, Media Player, a browser) on an
-  interactive desktop, and a real ListenBrainz `login`/submission. Changes made after that run (choice of
-  the playing session, transient states, hidden token prompt) have not been
-  compiled or run on Windows yet.
+- **Not verified yet:** real players (Spotify, Media Player, a browser) on an
+  interactive desktop, and a real ListenBrainz `login`/submission.
 
 ## Risks to check first on Windows
 
