@@ -41,6 +41,44 @@ final class ListenBrainzServiceTests: XCTestCase {
         }
     }
 
+    func testUnauthorizedResponseWithJSONBodyIsAnInvalidToken() async {
+        // Given the body ListenBrainz really sends with a 401.
+        let service = makeService(tokenStore: TestListenBrainzTokenStore(token: "expired")) { request in
+            let response = HTTPURLResponse(url: request.url!, statusCode: 401, httpVersion: nil, headerFields: nil)!
+            return (response, Data(#"{"code":401,"error":"Invalid authorization token."}"#.utf8))
+        }
+
+        // Then validating and submitting both report the typed error.
+        await XCTAssertThrowsErrorAsync(try await service.validate()) { error in
+            XCTAssertEqual(error as? ListenBrainzError, .invalidToken)
+        }
+        await XCTAssertThrowsErrorAsync(try await service.submitListen(.preview)) { error in
+            XCTAssertEqual(error as? ListenBrainzError, .invalidToken)
+        }
+    }
+
+    func testOtherClientErrorsKeepTheServerMessage() async {
+        let service = makeService(tokenStore: TestListenBrainzTokenStore(token: "token")) { request in
+            let response = HTTPURLResponse(url: request.url!, statusCode: 400, httpVersion: nil, headerFields: nil)!
+            return (response, Data(#"{"code":400,"error":"Invalid JSON document submitted."}"#.utf8))
+        }
+
+        await XCTAssertThrowsErrorAsync(try await service.submitListen(.preview)) { error in
+            XCTAssertEqual(error as? ListenBrainzError, .api(message: "Invalid JSON document submitted."))
+        }
+    }
+
+    func testSubmittingWithoutTokenFailsInsteadOfDroppingTheListen() async {
+        let service = makeService(tokenStore: TestListenBrainzTokenStore(token: nil)) { _ in
+            XCTFail("Network should not be called without a token")
+            throw URLError(.badURL)
+        }
+
+        await XCTAssertThrowsErrorAsync(try await service.submitListen(.preview)) { error in
+            XCTAssertEqual(error as? ListenBrainzError, .missingToken)
+        }
+    }
+
     func testFileTokenStorePersistsWithoutKeychain() throws {
         let tempRoot = FileManager.default.temporaryDirectory
             .appendingPathComponent("ListenScrobblerTokenStoreTests-\(UUID().uuidString)", isDirectory: true)

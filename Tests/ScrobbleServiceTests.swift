@@ -360,6 +360,282 @@ final class ScrobbleServiceTests: XCTestCase {
         XCTAssertTrue(service.isRetryScheduled)
     }
 
+    @MainActor
+    func testListenBrainzJobsAreHeldWhileDisabledAndSubmittedOnceEnabledAgain() async {
+        // Given one job per backend, with ListenBrainz switched off.
+        let api = MockAPI()
+        let listenBrainz = configuredListenBrainzService(urlSession: makeListenBrainzSession(statusCode: 200))
+        setListenBrainzEnabled(false, on: listenBrainz)
+        let track = makeTrack(duration: 180)
+        let queueStore = InMemoryQueueStore()
+        queueStore.saveJobs([
+            ScrobbleSubmissionJob(backend: .listenBrainz, track: track),
+            ScrobbleSubmissionJob(backend: .compatibility, track: track)
+        ])
+        let sleepLatch = SleepLatch()
+        let service = makeQueueService(
+            api: api, listenBrainz: listenBrainz, queueStore: queueStore, sleepLatch: sleepLatch
+        )
+
+        // When the queue is submitted.
+        await service.submitQueued()
+
+        // Then the ready backend is served and the other job waits quietly.
+        XCTAssertEqual(api.scrobbledTracks.count, 1)
+        XCTAssertEqual(queueStore.loadJobs().map(\.backend), [.listenBrainz], "A disabled backend must not lose its listens.")
+        XCTAssertNotNil(service.lastSubmittedAt)
+        XCTAssertFalse(service.isRetryScheduled, "A held job alone must not keep the retry timer running.")
+        XCTAssertEqual(service.retryDelaySeconds, 2)
+        XCTAssertEqual(listenBrainzSubmissionCount, 0)
+
+        // When ListenBrainz is enabled again.
+        await configureListenBrainz(service, token: nil)
+        await sleepLatch.release(1)
+        await waitUntil { service.queuedSubmissionJobs.isEmpty }
+
+        // Then the held listen goes out, once and only to ListenBrainz.
+        XCTAssertEqual(listenBrainzSubmissionCount, 1)
+        XCTAssertEqual(api.scrobbledTracks.count, 1)
+    }
+
+    @MainActor
+    func testCompatibilityJobsAreHeldWhileSignedOutAndSubmittedAfterSignIn() async {
+        // Given a queue file from an older build, whose tracks load as
+        // compatibility jobs, and a user who only has ListenBrainz.
+        let api = MockAPI()
+        api.isAuthenticated = false
+        let queueStore = InMemoryQueueStore(initialTracks: [makeTrack(title: "Legacy", duration: 180)])
+        let sleepLatch = SleepLatch()
+        let service = makeQueueService(
+            api: api,
+            listenBrainz: configuredListenBrainzService(urlSession: makeListenBrainzSession(statusCode: 200)),
+            queueStore: queueStore,
+            sleepLatch: sleepLatch
+        )
+        XCTAssertFalse(service.isRetryScheduled)
+
+        // When something asks for the queue to be retried.
+        await service.retryQueueNow()
+
+        // Then the listen is neither lost nor sent to another service.
+        XCTAssertEqual(queueStore.loadJobs().map(\.track.title), ["Legacy"])
+        XCTAssertEqual(listenBrainzSubmissionCount, 0)
+        XCTAssertEqual(service.queueSubmitAttempts, 0)
+        XCTAssertNil(service.lastSubmittedAt)
+        XCTAssertFalse(service.isRetryScheduled)
+
+        // When the user signs in to the compatibility service.
+        await service.signIn(username: "tester", password: "password")
+        await service.submitQueued()
+
+        XCTAssertEqual(api.scrobbledTracks.map(\.title), ["Legacy"])
+        XCTAssertTrue(service.queuedSubmissionJobs.isEmpty)
+    }
+
+    @MainActor
+    func testRejectedListenBrainzTokenKeepsQueueAndResumesWithNewToken() async {
+        // Given several queued listens and a token ListenBrainz rejects.
+        let queueStore = InMemoryQueueStore()
+        queueStore.saveJobs(["One", "Two", "Three"].map {
+            ScrobbleSubmissionJob(backend: .listenBrainz, track: makeTrack(title: $0, duration: 180))
+        })
+        let api = MockAPI()
+        api.isAuthenticated = false
+        let sleepLatch = SleepLatch()
+        let service = makeQueueService(
+            api: api,
+            listenBrainz: configuredListenBrainzService(urlSession: makeListenBrainzSession(acceptedToken: "new-token")),
+            queueStore: queueStore,
+            sleepLatch: sleepLatch
+        )
+
+        // When the queue is submitted, and retried by hand.
+        await service.submitQueued()
+        await service.retryQueueNow()
+
+        // Then nothing is lost and the bad token is sent only once.
+        XCTAssertEqual(queueStore.loadJobs().map(\.track.title), ["One", "Two", "Three"])
+        XCTAssertEqual(listenBrainzSubmissionCount, 1, "One 401 is enough to stop using the token.")
+        XCTAssertFalse(service.isRetryScheduled)
+        XCTAssertEqual(service.retryDelaySeconds, 2)
+        XCTAssertFalse(service.listenBrainzAuthenticated)
+        XCTAssertEqual(service.listenBrainzLastError, ListenBrainzError.invalidToken.localizedDescription)
+
+        // When a setting changes but the token does not.
+        await configureListenBrainz(service, token: "")
+        XCTAssertFalse(service.isRetryScheduled)
+        XCTAssertFalse(service.listenBrainzAuthenticated)
+
+        // When the user saves a new token.
+        await configureListenBrainz(service, token: "new-token")
+        XCTAssertTrue(service.isRetryScheduled)
+        await sleepLatch.release(1)
+        await waitUntil { service.queuedSubmissionJobs.isEmpty }
+
+        XCTAssertEqual(listenBrainzSubmissionCount, 4)
+        XCTAssertTrue(service.listenBrainzAuthenticated)
+    }
+
+    @MainActor
+    func testSuccessfulValidationResumesQueuePausedByRejectedToken() async {
+        // Given a service that answers one submission with 401 by mistake.
+        var submissions = 0
+        let session = makeMockedSession { request in
+            var statusCode = 200
+            var body = #"{"status":"ok"}"#
+            if request.url?.path == "/1/submit-listens" {
+                submissions += 1
+                if submissions == 1 {
+                    statusCode = 401
+                    body = #"{"code":401,"error":"Invalid authorization token."}"#
+                }
+            } else if request.url?.path == "/1/validate-token" {
+                body = #"{"code":200,"message":"Token valid.","valid":true,"user_name":"tester"}"#
+            }
+            let response = HTTPURLResponse(url: request.url!, statusCode: statusCode, httpVersion: nil, headerFields: nil)!
+            return (response, Data(body.utf8))
+        }
+        let queueStore = InMemoryQueueStore()
+        queueStore.saveJobs([ScrobbleSubmissionJob(backend: .listenBrainz, track: makeTrack(duration: 180))])
+        let api = MockAPI()
+        api.isAuthenticated = false
+        let service = makeQueueService(
+            api: api,
+            listenBrainz: configuredListenBrainzService(urlSession: session),
+            queueStore: queueStore,
+            sleepLatch: SleepLatch()
+        )
+        await service.submitQueued()
+        XCTAssertFalse(service.isRetryScheduled)
+
+        // When the same token validates.
+        await service.validateListenBrainz()
+
+        // Then submission resumes.
+        XCTAssertTrue(service.isRetryScheduled)
+        await service.submitQueued()
+        XCTAssertTrue(service.queuedSubmissionJobs.isEmpty)
+        XCTAssertEqual(submissions, 2)
+    }
+
+    @MainActor
+    func testListenBrainzServerErrorIsStillRetriedWithBackoff() async {
+        let queueStore = InMemoryQueueStore()
+        queueStore.saveJobs([ScrobbleSubmissionJob(backend: .listenBrainz, track: makeTrack(duration: 180))])
+        let api = MockAPI()
+        api.isAuthenticated = false
+        let service = makeQueueService(
+            api: api,
+            listenBrainz: configuredListenBrainzService(
+                urlSession: makeListenBrainzSession(statusCode: 503, body: #"{"code":503,"error":"Unavailable"}"#)
+            ),
+            queueStore: queueStore,
+            sleepLatch: SleepLatch()
+        )
+        XCTAssertEqual(service.retryDelaySeconds, 4)
+
+        await service.submitQueued()
+
+        XCTAssertEqual(service.queuedSubmissionJobs.first?.attempts, 1)
+        XCTAssertTrue(service.isRetryScheduled)
+        XCTAssertEqual(service.retryDelaySeconds, 8)
+        XCTAssertTrue(service.listenBrainzAuthenticated, "An outage says nothing about the token.")
+    }
+
+    @MainActor
+    func testInvalidCompatibilitySessionKeepsItsJobsAndStillSubmitsToListenBrainz() async {
+        let api = MockAPI()
+        api.scrobbleError = CompatibilityAPIError.invalidSession
+        let track = makeTrack(duration: 180)
+        let queueStore = InMemoryQueueStore()
+        queueStore.saveJobs([
+            ScrobbleSubmissionJob(backend: .compatibility, track: track),
+            ScrobbleSubmissionJob(backend: .compatibility, track: makeTrack(title: "Other", duration: 180)),
+            ScrobbleSubmissionJob(backend: .listenBrainz, track: track)
+        ])
+        let service = makeQueueService(
+            api: api,
+            listenBrainz: configuredListenBrainzService(urlSession: makeListenBrainzSession(statusCode: 200)),
+            queueStore: queueStore,
+            sleepLatch: SleepLatch()
+        )
+
+        await service.submitQueued()
+
+        XCTAssertFalse(service.isAuthenticated)
+        XCTAssertEqual(api.scrobbleAttempts, 1)
+        XCTAssertEqual(listenBrainzSubmissionCount, 1)
+        XCTAssertEqual(queueStore.loadJobs().map(\.backend), [.compatibility, .compatibility])
+        XCTAssertFalse(service.isRetryScheduled)
+    }
+
+    @MainActor
+    private func makeQueueService(
+        api: MockAPI,
+        listenBrainz: ListenBrainzService,
+        queueStore: InMemoryQueueStore,
+        sleepLatch: SleepLatch
+    ) -> ScrobbleService {
+        // Signing in loads artwork. Without a registered handler every such
+        // request fails locally instead of reaching the real service.
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.protocolClasses = [MockURLProtocol.self]
+        let offlineSession = URLSession(configuration: configuration)
+        return ScrobbleService(
+            api: api,
+            listenBrainz: listenBrainz,
+            musicBrainz: MusicBrainzService(sessionProvider: { offlineSession }),
+            monitor: TestMonitor(),
+            sessionStore: InMemorySessionStore(),
+            queueStore: queueStore,
+            retryJitter: { 1.0 },
+            sleepFunction: { _ in await sleepLatch.wait() },
+            reachabilityMonitor: TestReachabilityMonitor()
+        )
+    }
+
+    private func setListenBrainzEnabled(_ isEnabled: Bool, on listenBrainz: ListenBrainzService) {
+        var settings = listenBrainz.settings
+        settings.isEnabled = isEnabled
+        try? listenBrainz.update(settings: settings, token: nil)
+    }
+
+    @MainActor
+    private func configureListenBrainz(_ service: ScrobbleService, token: String?) async {
+        await service.configureListenBrainz(
+            token: token,
+            baseURL: URL(string: "https://api.listenbrainz.org")!,
+            isEnabled: true,
+            submitNowPlaying: true,
+            submitListens: true
+        )
+    }
+
+    private var listenBrainzSubmissionCount: Int {
+        MockURLProtocol.requests.filter { $0.url?.path == "/1/submit-listens" }.count
+    }
+
+    private func makeListenBrainzSession(statusCode: Int, body: String = #"{"status":"ok"}"#) -> URLSession {
+        makeMockedSession { request in
+            let response = HTTPURLResponse(url: request.url!, statusCode: statusCode, httpVersion: nil, headerFields: nil)!
+            return (response, Data(body.utf8))
+        }
+    }
+
+    /// Answers any other token the way ListenBrainz really does: 401 with a JSON body.
+    private func makeListenBrainzSession(acceptedToken: String) -> URLSession {
+        makeMockedSession { request in
+            let isAccepted = request.value(forHTTPHeaderField: "Authorization") == "Token \(acceptedToken)"
+            let response = HTTPURLResponse(
+                url: request.url!, statusCode: isAccepted ? 200 : 401, httpVersion: nil, headerFields: nil
+            )!
+            let body = isAccepted
+                ? #"{"status":"ok"}"#
+                : #"{"code":401,"error":"Invalid authorization token."}"#
+            return (response, Data(body.utf8))
+        }
+    }
+
     func testListenBrainzServiceResolvesSessionPerRequest() async throws {
         let session = makeMockedSession { request in
             let response = HTTPURLResponse(
@@ -1154,6 +1430,8 @@ private final class MockAPI: CompatibilityAPI {
     var scrobbleAttempts = 0
     /// When set, each scrobble suspends until the gate releases a permit.
     var scrobbleGate: SleepLatch?
+    /// When set, every scrobble fails with this error.
+    var scrobbleError: Error?
     var validateSessionCalls = 0
     var sessionValidationResult: Result<CompatibilitySessionValidation, Error> = .success(
         CompatibilitySessionValidation(
@@ -1199,6 +1477,9 @@ private final class MockAPI: CompatibilityAPI {
         if scrobbleFailuresRemaining > 0 {
             scrobbleFailuresRemaining -= 1
             throw URLError(.notConnectedToInternet)
+        }
+        if let scrobbleError {
+            throw scrobbleError
         }
         if let scrobbleGate {
             await scrobbleGate.wait()
