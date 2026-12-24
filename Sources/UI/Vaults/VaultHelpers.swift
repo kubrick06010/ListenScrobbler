@@ -48,6 +48,30 @@ func currentTrackMatches(_ entry: ObsessionEntry, scrobbleService: ScrobbleServi
         currentArtist?.caseInsensitiveCompare(entry.artist) == .orderedSame
 }
 
+/// Whether links, identifiers and artwork known for one track belong to the
+/// one typed in a composer, whose fields can be edited freely.
+func isSameVaultTrack(artist: String, track: String, otherArtist: String?, otherTrack: String?) -> Bool {
+    func isSame(_ lhs: String, _ rhs: String?) -> Bool {
+        guard let rhs else { return false }
+        return lhs.trimmingCharacters(in: .whitespacesAndNewlines)
+            .caseInsensitiveCompare(rhs.trimmingCharacters(in: .whitespacesAndNewlines)) == .orderedSame
+    }
+    return isSame(artist, otherArtist) && isSame(track, otherTrack)
+}
+
+/// Translates the placeholders stored for nameless imported tracks.
+func vaultDisplayName(_ name: String) -> String {
+    switch name {
+    case SharedMusicEntry.unknownArtist: return AppLocalization.string("Unknown artist")
+    case SharedMusicEntry.unknownTrack: return AppLocalization.string("Unknown track")
+    default: return name
+    }
+}
+
+/// `.jspf` has no registered type, so asking for JSON alone greys those files
+/// out when importing and appends `.json` when exporting.
+let playlistContentTypes = [UTType(filenameExtension: "jspf"), .json].compactMap { $0 }
+
 func listenBrainzPinObsessionID(rowID: Int) -> UUID {
     let suffixValue = UInt64(max(rowID, 0)) % 0x1_0000_0000_0000
     let suffix = String(format: "%012llx", suffixValue)
@@ -69,20 +93,21 @@ func vaultDate(_ date: Date) -> String {
     AppLocalization.date(date, date: .abbreviated, time: .omitted)
 }
 
-func savePanelURL(defaultName: String) -> URL? {
+func savePanelURL(defaultName: String, contentTypes: [UTType] = [.json], message: String) -> URL? {
     let panel = NSSavePanel()
+    panel.message = message
     panel.nameFieldStringValue = defaultName
     panel.canCreateDirectories = true
-    panel.allowedContentTypes = [.json]
+    panel.allowedContentTypes = contentTypes
     return panel.runModal() == .OK ? panel.url : nil
 }
 
-func openPanelURL() -> URL? {
+func openPanelURL(contentTypes: [UTType] = [.json]) -> URL? {
     let panel = NSOpenPanel()
     panel.canChooseFiles = true
     panel.canChooseDirectories = false
     panel.allowsMultipleSelection = false
-    panel.allowedContentTypes = [.json]
+    panel.allowedContentTypes = contentTypes
     return panel.runModal() == .OK ? panel.url : nil
 }
 

@@ -12,7 +12,7 @@ struct SharedVaultView: View {
     @EnvironmentObject private var scrobbleService: ScrobbleService
     @ObservedObject var store: SharedMusicVaultStore
     @State private var query = ""
-    @State private var selectedEntry: SharedMusicEntry?
+    @State private var selectedEntryID: SharedMusicEntry.ID?
     @State private var isShareComposerPresented = false
 
     private var filteredEntries: [SharedMusicEntry] {
@@ -24,6 +24,12 @@ struct SharedVaultView: View {
             entry.participantSummary.localizedCaseInsensitiveContains(trimmed) ||
             (entry.message?.localizedCaseInsensitiveContains(trimmed) ?? false)
         }
+    }
+
+    /// Looked up instead of stored, so that an entry that is gone (deleted, or
+    /// from another account) does not stay on screen.
+    private var selectedEntry: SharedMusicEntry? {
+        store.entries.first { $0.id == selectedEntryID }
     }
 
     var body: some View {
@@ -38,15 +44,15 @@ struct SharedVaultView: View {
         }
         .onAppear {
             store.configure(username: scrobbleService.sessionUsername)
-            selectedEntry = selectedEntry ?? store.entries.first
+            selectedEntryID = selectedEntryID ?? store.entries.first?.id
         }
         .onChange(of: scrobbleService.sessionUsername ?? "local") { username in
             store.configure(username: username)
-            selectedEntry = store.entries.first
+            selectedEntryID = store.entries.first?.id
         }
         .sheet(isPresented: $isShareComposerPresented) {
             ShareComposerView(store: store, draft: nil) { entry in
-                selectedEntry = entry
+                selectedEntryID = entry.id
             }
             .frame(width: 560, height: 560)
             .padding()
@@ -101,6 +107,7 @@ struct SharedVaultView: View {
             Text(store.status)
                 .font(.custom("Avenir Next Medium", size: 12))
                 .foregroundStyle(.secondary)
+                .textSelection(.enabled)
             TextField("Search people, notes, music", text: $query)
                 .textFieldStyle(.roundedBorder)
                 .frame(maxWidth: 320)
@@ -154,9 +161,11 @@ struct SharedVaultView: View {
                         detail: AppLocalization.string("Create a share or import a bundle from another ListenScrobbler user.")
                     )
                 } else {
-                    ForEach(filteredEntries) { entry in
-                        SharedTimelineRow(entry: entry, isSelected: selectedEntry?.id == entry.id)
-                            .onTapGesture { selectedEntry = entry }
+                    LazyVStack(spacing: 10) {
+                        ForEach(filteredEntries) { entry in
+                            SharedTimelineRow(entry: entry, isSelected: selectedEntryID == entry.id)
+                                .onTapGesture { selectedEntryID = entry.id }
+                        }
                     }
                 }
             }
@@ -164,7 +173,7 @@ struct SharedVaultView: View {
 
             SharedDetailView(entry: selectedEntry ?? filteredEntries.first) { entry in
                 store.delete(entry)
-                selectedEntry = store.entries.first
+                selectedEntryID = store.entries.first?.id
             }
             .frame(minWidth: 300, maxWidth: 420)
             .appPanelStyle()
@@ -183,7 +192,10 @@ struct SharedVaultView: View {
     }
 
     private func exportSharedBundle() {
-        guard let url = savePanelURL(defaultName: "listenscrobbler-shared.listenscrobbler-shared.json") else { return }
+        guard let url = savePanelURL(
+            defaultName: "listenscrobbler-shared.listenscrobbler-shared.json",
+            message: AppLocalization.string("The file will contain every archived share, with its message and the names of the people involved.")
+        ) else { return }
         do {
             try store.export(to: url)
         } catch {
@@ -195,14 +207,18 @@ struct SharedVaultView: View {
         guard let url = openPanelURL() else { return }
         do {
             try store.importBundle(from: url)
-            selectedEntry = store.entries.first
+            selectedEntryID = store.entries.first?.id
         } catch {
             presentVaultError(error)
         }
     }
 
     private func exportSharedJSPF() {
-        guard let url = savePanelURL(defaultName: "listenscrobbler-shared.jspf") else { return }
+        guard let url = savePanelURL(
+            defaultName: "listenscrobbler-shared.jspf",
+            contentTypes: playlistContentTypes,
+            message: AppLocalization.string("The playlist will contain every shared track with its message, including those not marked as public.")
+        ) else { return }
         do {
             try store.exportJSPF(to: url)
         } catch {
@@ -211,10 +227,10 @@ struct SharedVaultView: View {
     }
 
     private func importSharedJSPF() {
-        guard let url = openPanelURL() else { return }
+        guard let url = openPanelURL(contentTypes: playlistContentTypes) else { return }
         do {
             try store.importJSPF(from: url)
-            selectedEntry = store.entries.first
+            selectedEntryID = store.entries.first?.id
         } catch {
             presentVaultError(error)
         }

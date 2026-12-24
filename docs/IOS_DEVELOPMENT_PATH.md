@@ -101,7 +101,7 @@ Build the iOS target in this environment with the simulator SDK:
 xcodebuild build \
   -project ListenScrobbler.xcodeproj \
   -scheme ListenScrobbleriOS \
-  -destination 'platform=iOS Simulator,name=iPhone 17 Pro,OS=26.5' \
+  -destination 'generic/platform=iOS Simulator' \
   CODE_SIGNING_ALLOWED=NO
 ```
 
@@ -115,17 +115,18 @@ The reproducible physical-device path is captured in:
 tools/ios_device_validation.sh
 ```
 
-Current known device:
+Pass your own device and team to it through the environment, and keep device
+identifiers and team IDs out of the repository:
 
-- Device name: `haa`
-- Device model: `iPhone 15`
-- Device app identifier: `A04FE658-891B-575D-A47B-26424DACB600`
-- Xcode destination id: `00008120-0004388834C3601E`
-- Installed bundle id: `org.listenscrobbler.app.ios`
+```bash
+DEVELOPMENT_TEAM=YOURTEAMID \
+DEVICE_ID=YOUR-DEVICE-ID \
+DEVICE_DESTINATION='platform=iOS,id=YOUR-DEVICE-UDID' \
+tools/ios_device_validation.sh
+```
 
-The current local blocker is signing, not app code. Command-line signing reaches
-the device, but Xcode cannot load the Apple account credentials for team
-`7K778AG29F` and therefore cannot create or find a provisioning profile for
+The current blocker for device builds is signing, not app code: Xcode needs a
+signed-in Apple account that can create a provisioning profile for
 `org.listenscrobbler.app.ios`. After refreshing the Apple ID in Xcode Settings,
 rerun `tools/ios_device_validation.sh`; it builds, installs, verifies the
 installed bundle, launches the app, and prints the trace command to run while
@@ -161,8 +162,6 @@ xcodebuild test \
   it on a physical iPhone.
 - Broaden the shipped iOS detail, Search, Radio, export, swipe-action, and
   biography flows with device screenshots and deeper empty/error states.
-- Localize visible iOS strings through shared string catalogs, starting with
-  English and Spanish, so the app follows the device language automatically.
 - Promote the pending queue from beta diagnostics to a fuller offline queue
   screen shared by manual submission and library scanning.
 - Replace remaining placeholder copy with beta-ready user-facing states.

@@ -2,8 +2,10 @@
 set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-DEVICE_ID="${DEVICE_ID:-A04FE658-891B-575D-A47B-26424DACB600}"
-DEVICE_DESTINATION="${DEVICE_DESTINATION:-platform=iOS,id=00008120-0004388834C3601E}"
+# List yours with: xcrun devicectl list devices
+DEVICE_ID="${DEVICE_ID:?set DEVICE_ID to the device identifier from devicectl}"
+DEVICE_UDID="${DEVICE_UDID:?set DEVICE_UDID to the hardware UDID shown by Xcode}"
+DEVICE_DESTINATION="${DEVICE_DESTINATION:-platform=iOS,id=$DEVICE_UDID}"
 DEVELOPMENT_TEAM="${DEVELOPMENT_TEAM:-}"
 BUNDLE_ID="${BUNDLE_ID:-org.listenscrobbler.app.ios}"
 DERIVED_DATA="${DERIVED_DATA:-$ROOT_DIR/tmp/ios-device-derived}"
@@ -64,4 +66,4 @@ xcrun devicectl device process launch \
 echo
 echo "== Optional trace command =="
 echo "Run this while exercising connect, refresh, and Music library scan:"
-echo "xcrun xctrace record --template 'Time Profiler' --device 00008120-0004388834C3601E --attach ListenScrobbler --time-limit 30s --output '$TRACE_DIR/ListenScrobbler-current-device.trace' --no-prompt"
+echo "xcrun xctrace record --template 'Time Profiler' --device $DEVICE_UDID --attach ListenScrobbler --time-limit 30s --output '$TRACE_DIR/ListenScrobbler-current-device.trace' --no-prompt"

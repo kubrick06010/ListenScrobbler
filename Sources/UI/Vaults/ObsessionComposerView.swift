@@ -15,6 +15,8 @@ struct ObsessionComposerView: View {
     @State private var artist = ""
     @State private var album = ""
     @State private var note = ""
+    /// Not remembered: publishing a private note has to be chosen every time.
+    @State private var pinOnCapture = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
@@ -30,6 +32,14 @@ struct ObsessionComposerView: View {
                 .font(.custom("Avenir Next Regular", size: 13))
                 .frame(minHeight: 160)
                 .overlay(RoundedRectangle(cornerRadius: 6).stroke(Color.secondary.opacity(0.25)))
+            if scrobbleService.listenBrainzEnabled {
+                VStack(alignment: .leading, spacing: 2) {
+                    Toggle("Also pin on ListenBrainz (public)", isOn: $pinOnCapture)
+                    Text("The pin is public, includes the note, and replaces your current pin.")
+                        .font(.custom("Avenir Next Regular", size: 11))
+                        .foregroundStyle(.secondary)
+                }
+            }
             HStack {
                 Button {
                     if let url = store.makeEntry(
@@ -68,7 +78,9 @@ struct ObsessionComposerView: View {
                     )
                     store.add(entry)
                     onSave(entry)
-                    pinObsessionIfPossible(entry)
+                    if pinOnCapture {
+                        pinObsessionIfPossible(entry)
+                    }
                     dismiss()
                 }
                     .buttonStyle(.borderedProminent)
@@ -89,8 +101,31 @@ struct ObsessionComposerView: View {
         }
     }
 
+    // The fields can be edited, or describe something other than what is playing,
+    // so the draft and the current track only contribute when they still match.
+    private var matchingDraft: ObsessionDraft? {
+        guard let draft,
+              isSameVaultTrack(artist: artist, track: track, otherArtist: draft.artist, otherTrack: draft.track) else {
+            return nil
+        }
+        return draft
+    }
+
+    private var matchesCurrentTrack: Bool {
+        isSameVaultTrack(
+            artist: artist,
+            track: track,
+            otherArtist: scrobbleService.currentTrackDetails?.artist ?? scrobbleService.currentTrack?.artist,
+            otherTrack: scrobbleService.currentTrackDetails?.name ?? scrobbleService.currentTrack?.title
+        )
+    }
+
+    private var currentEntityDetails: OpenMusicEntityDetails? {
+        matchesCurrentTrack ? scrobbleService.currentOpenEntityDetails : nil
+    }
+
     private var resolvedSourceURL: String? {
-        draft?.sourceURL ?? scrobbleService.currentTrackDetails?.url
+        matchingDraft?.sourceURL ?? (matchesCurrentTrack ? scrobbleService.currentTrackDetails?.url : nil)
     }
 
     private var resolvedImageURL: String? {
@@ -98,36 +133,23 @@ struct ObsessionComposerView: View {
     }
 
     private var resolvedArtworkResolution: ArtworkResolution? {
-        if let draft,
-           currentTrackMatches(artist: draft.artist, track: draft.track),
+        if matchesCurrentTrack,
            let resolution = scrobbleService.currentTrackArtworkResolution?.automaticArtworkResolution {
             return resolution
         }
-        if let currentTrack,
-           currentTrackMatches(artist: currentTrack.artist, track: currentTrack.title),
-           let resolution = currentTrack.artworkResolution?.automaticArtworkResolution {
-            return resolution
-        }
-        return draft?.artworkResolution?.automaticArtworkResolution
-    }
-
-    private func currentTrackMatches(artist: String, track: String) -> Bool {
-        let currentArtist = scrobbleService.currentTrackDetails?.artist ?? scrobbleService.currentTrack?.artist
-        let currentTrack = scrobbleService.currentTrackDetails?.name ?? scrobbleService.currentTrack?.title
-        return currentArtist?.caseInsensitiveCompare(artist) == .orderedSame &&
-            currentTrack?.caseInsensitiveCompare(track) == .orderedSame
+        return matchingDraft?.artworkResolution?.automaticArtworkResolution
     }
 
     private var resolvedArtistMBID: String? {
-        draft?.artistMBID ?? scrobbleService.currentOpenEntityDetails?.artistMBID
+        matchingDraft?.artistMBID ?? currentEntityDetails?.artistMBID
     }
 
     private var resolvedRecordingMBID: String? {
-        draft?.recordingMBID ?? scrobbleService.currentOpenEntityDetails?.recordingMBID
+        matchingDraft?.recordingMBID ?? currentEntityDetails?.recordingMBID
     }
 
     private var resolvedReleaseMBID: String? {
-        draft?.releaseMBID ?? scrobbleService.currentOpenEntityDetails?.releaseMBID
+        matchingDraft?.releaseMBID ?? currentEntityDetails?.releaseMBID
     }
 
     private func pinObsessionIfPossible(_ entry: ObsessionEntry) {

@@ -6,6 +6,8 @@ import UniformTypeIdentifiers
 struct ChartsView: View {
     @EnvironmentObject private var scrobbleService: ScrobbleService
     @State private var listenBrainzRange: ListenBrainzStatsRange = .week
+    /// The range of the loaded artist map, which lags behind the picker.
+    @State private var artistMapRange: ListenBrainzStatsRange?
     let onOpenTrack: (_ track: String, _ artist: String) -> Void
     let onOpenArtist: (_ artist: String) -> Void
     let onOpenAlbum: (_ album: String, _ artist: String, _ imageURL: String?) -> Void
@@ -57,74 +59,74 @@ struct ChartsView: View {
                         .appPanelStyle()
                     }
 
-                    Text("\(topAlbums.count) Albums")
-                        .font(.custom("Avenir Next Demi Bold", size: metrics.sectionCountFont))
-                    LazyVGrid(columns: metrics.cardColumns, alignment: .leading, spacing: 16) {
-                        ForEach(topAlbums.prefix(8), id: \.id) { album in
-                            VStack(alignment: .leading, spacing: 6) {
-                                resolvedCover(
-                                    artist: album.artist,
-                                    track: nil,
-                                    album: album.title,
-                                    target: .album,
-                                    sourceResolution: album.artworkResolution,
-                                    size: metrics.coverSize
-                                )
-                                Text(album.title)
-                                    .font(.custom("Avenir Next Medium", size: metrics.cardTitleFont))
-                                    .lineLimit(2)
-                                    .fixedSize(horizontal: false, vertical: true)
-                                Text(album.artist)
-                                    .font(.custom("Avenir Next Regular", size: metrics.cardMetaFont))
-                                    .foregroundStyle(.secondary)
-                                    .lineLimit(2)
-                                Text("\(AppLocalization.integer(album.count)) listens")
-                                    .font(.custom("Avenir Next Regular", size: metrics.cardMetaFont - 1))
-                                    .foregroundStyle(.secondary)
-                            }
-                            .contentShape(Rectangle())
-                            .onTapGesture {
-                                onOpenAlbum(album.title, album.artist, album.artworkResolution?.automaticArtworkResolution?.url)
-                            }
-                        }
-                    }
-                    .appPanelStyle()
-
-                    Text("\(topTracks.count) Tracks")
-                        .font(.custom("Avenir Next Demi Bold", size: metrics.sectionCountFont))
-                    VStack(spacing: 10) {
-                        ForEach(topTracks.prefix(10), id: \.id) { track in
-                            HStack(alignment: .top, spacing: 10) {
-                                resolvedCover(
-                                    artist: track.artist,
-                                    track: track.title,
-                                    album: nil,
-                                    target: .track,
-                                    sourceResolution: track.artworkResolution,
-                                    size: metrics.trackCoverSize
-                                )
-                                VStack(alignment: .leading, spacing: 2) {
-                                    Text(track.title)
-                                        .font(.custom("Avenir Next Medium", size: metrics.trackTitleFont))
-                                        .lineLimit(metrics.isCompact ? 2 : 1)
-                                    Text(track.artist)
-                                        .font(.custom("Avenir Next Regular", size: metrics.trackMetaFont))
+                    if !scrobbleService.latestScrobbles.isEmpty {
+                        recentListensTitle("\(topAlbums.count) Albums", metrics: metrics)
+                        LazyVGrid(columns: metrics.cardColumns, alignment: .leading, spacing: 16) {
+                            ForEach(topAlbums.prefix(8), id: \.id) { album in
+                                VStack(alignment: .leading, spacing: 6) {
+                                    resolvedCover(
+                                        artist: album.artist,
+                                        track: nil,
+                                        album: album.title,
+                                        target: .album,
+                                        sourceResolution: album.artworkResolution,
+                                        size: metrics.coverSize
+                                    )
+                                    Text(album.title)
+                                        .font(.custom("Avenir Next Medium", size: metrics.cardTitleFont))
+                                        .lineLimit(2)
+                                        .fixedSize(horizontal: false, vertical: true)
+                                    Text(album.artist)
+                                        .font(.custom("Avenir Next Regular", size: metrics.cardMetaFont))
                                         .foregroundStyle(.secondary)
-                                        .lineLimit(metrics.isCompact ? 2 : 1)
+                                        .lineLimit(2)
+                                    Text("\(AppLocalization.integer(album.count)) listens")
+                                        .font(.custom("Avenir Next Regular", size: metrics.cardMetaFont - 1))
+                                        .foregroundStyle(.secondary)
                                 }
-                                Spacer(minLength: 8)
-                                Text(AppLocalization.integer(track.count))
-                                    .font(.custom("Avenir Next Medium", size: metrics.trackCountFont))
-                                    .foregroundStyle(.secondary)
-                                    .fixedSize()
-                            }
-                            .contentShape(Rectangle())
-                            .onTapGesture {
-                                onOpenTrack(track.title, track.artist)
+                                .contentShape(Rectangle())
+                                .onTapGesture {
+                                    onOpenAlbum(album.title, album.artist, album.artworkResolution?.automaticArtworkResolution?.url)
+                                }
                             }
                         }
+                        .appPanelStyle()
+
+                        recentListensTitle("\(topTracks.count) Tracks", metrics: metrics)
+                        VStack(spacing: 10) {
+                            ForEach(topTracks.prefix(10), id: \.id) { track in
+                                HStack(alignment: .top, spacing: 10) {
+                                    resolvedCover(
+                                        artist: track.artist,
+                                        track: track.title,
+                                        album: nil,
+                                        target: .track,
+                                        sourceResolution: track.artworkResolution,
+                                        size: metrics.trackCoverSize
+                                    )
+                                    VStack(alignment: .leading, spacing: 2) {
+                                        Text(track.title)
+                                            .font(.custom("Avenir Next Medium", size: metrics.trackTitleFont))
+                                            .lineLimit(metrics.isCompact ? 2 : 1)
+                                        Text(track.artist)
+                                            .font(.custom("Avenir Next Regular", size: metrics.trackMetaFont))
+                                            .foregroundStyle(.secondary)
+                                            .lineLimit(metrics.isCompact ? 2 : 1)
+                                    }
+                                    Spacer(minLength: 8)
+                                    Text(AppLocalization.integer(track.count))
+                                        .font(.custom("Avenir Next Medium", size: metrics.trackCountFont))
+                                        .foregroundStyle(.secondary)
+                                        .fixedSize()
+                                }
+                                .contentShape(Rectangle())
+                                .onTapGesture {
+                                    onOpenTrack(track.title, track.artist)
+                                }
+                            }
+                        }
+                        .appPanelStyle()
                     }
-                    .appPanelStyle()
                 }
                 .frame(maxWidth: metrics.contentMaxWidth, alignment: .leading)
                 .padding(24)
@@ -135,13 +137,31 @@ struct ChartsView: View {
         // connection identity so a first attempt made while the username is
         // still unknown cannot permanently leave the charts empty.
         .task(id: listenBrainzLoadIdentity) {
-            guard scrobbleService.listenBrainzEnabled else { return }
-            await refreshListenBrainzArchive()
+            async let latestListens: Void = loadLatestListensIfNeeded()
+            if scrobbleService.listenBrainzEnabled {
+                await refreshListenBrainzArchive()
+            }
+            await latestListens
         }
     }
 
     private var listenBrainzLoadIdentity: String {
         "\(scrobbleService.listenBrainzEnabled)-\(scrobbleService.listenBrainzUsername ?? "")"
+    }
+
+    private func loadLatestListensIfNeeded() async {
+        guard scrobbleService.latestScrobbles.isEmpty else { return }
+        await scrobbleService.refreshScrobbles()
+    }
+
+    private func recentListensTitle(_ title: LocalizedStringKey, metrics: ChartsMetrics) -> some View {
+        VStack(alignment: .leading, spacing: 3) {
+            Text(title)
+                .font(.custom("Avenir Next Demi Bold", size: metrics.sectionCountFont))
+            Text("From your latest \(AppLocalization.integer(scrobbleService.latestScrobbles.count)) listens")
+                .font(.custom("Avenir Next Medium", size: 12))
+                .foregroundStyle(.secondary)
+        }
     }
 
     @ViewBuilder
@@ -165,19 +185,20 @@ struct ChartsView: View {
                 LazyVGrid(columns: metrics.metricColumns, alignment: .leading, spacing: 10) {
                     metricPill("User", snapshot.username)
                     metricPill("Range", snapshot.range.title)
-                    metricPill("Listens", snapshot.totalListenCount.map { AppLocalization.integer($0) } ?? AppLocalization.string("Pending"))
+                    metricPill("All-time listens", snapshot.totalListenCount.map { AppLocalization.integer($0) } ?? AppLocalization.string("Pending"))
                     metricPill("Fetched", AppLocalization.date(snapshot.fetchedAt, date: .omitted, time: .shortened))
                 }
 
-                if !snapshot.listeningActivity.isEmpty {
+                let activity = ListeningActivityPeriod.selected(snapshot.listeningActivity, range: snapshot.range)
+                if !activity.isEmpty {
                     VStack(alignment: .leading, spacing: 4) {
                         Text("Listening Activity")
                             .font(.custom("Avenir Next Demi Bold", size: metrics.sectionCountFont - 4))
-                        Text(activitySubtitle(snapshot.listeningActivity))
+                        Text(activitySubtitle(activity, range: snapshot.range))
                             .font(.custom("Avenir Next Medium", size: 11))
                             .foregroundStyle(.secondary)
                     }
-                    ListeningActivityChartView(activity: snapshot.listeningActivity, range: snapshot.range)
+                    ListeningActivityChartView(activity: activity, range: snapshot.range)
                 }
 
                 if !snapshot.topRecordings.isEmpty || !snapshot.topArtists.isEmpty {
@@ -201,7 +222,7 @@ struct ChartsView: View {
                                 ForEach(snapshot.topArtists.prefix(metrics.rankingItemLimit)) { artist in
                                     chartRow(
                                         title: artist.name,
-                                        subtitle: "Artist",
+                                        subtitle: AppLocalization.string("Artist"),
                                         count: artist.listenCount
                                     )
                                     .contentShape(Rectangle())
@@ -256,18 +277,19 @@ struct ChartsView: View {
                                 album: listen.releaseName,
                                 artworkResolution: listen.artworkResolution,
                                 url: nil,
-                                loved: false,
+                                loved: isLoved(listen),
                                 playedAt: listen.listenedAt,
                                 nowPlaying: false,
                                 recordingMBID: listen.recordingMBID,
                                 recordingMSID: listen.recordingMSID,
                                 artistMBID: listen.artistMBID,
                                 releaseMBID: listen.releaseMBID,
+                                sourceScrobbleID: scrobbleID(for: listen),
                                 onDelete: {
                                     Task {
                                         _ = await scrobbleService.deleteListenBrainzListen(
                                             CompatibilityRecentScrobble(
-                                                id: "listenbrainz-\(listen.id)",
+                                                id: scrobbleID(for: listen),
                                                 track: listen.trackName,
                                                 artist: listen.artistName,
                                                 album: listen.releaseName,
@@ -334,6 +356,7 @@ struct ChartsView: View {
             }
             .buttonStyle(.bordered)
             .help("Refresh ListenBrainz charts")
+            .accessibilityLabel("Refresh ListenBrainz charts")
         }
     }
 
@@ -353,22 +376,15 @@ struct ChartsView: View {
         .background(Color.white.opacity(0.025), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
     }
 
-    private func activitySubtitle(_ activity: [ListenBrainzListeningActivity]) -> String {
-        guard let peak = activity.max(by: { $0.listenCount < $1.listenCount }) else { return "" }
-        let peakLabel = peak.from.map {
-            $0.formatted(
-                .dateTime
-                    .weekday(.wide)
-                    .day()
-                    .month(.wide)
-                    .year()
-                    .locale(preferredAppLocale())
-            )
-        } ?? peak.label
+    private func activitySubtitle(
+        _ activity: [ListenBrainzListeningActivity],
+        range: ListenBrainzStatsRange
+    ) -> String {
+        guard let peak = ListeningActivityPeriod.peak(activity) else { return "" }
         return AppLocalization.localizedStringWithFormat(
             AppLocalization.string("Peak: %@ listens on %@"),
             AppLocalization.integer(peak.listenCount),
-            peakLabel
+            ListeningActivityPeriod.fullLabel(for: peak, range: range)
         )
     }
 
@@ -406,7 +422,9 @@ struct ChartsView: View {
                 HStack(spacing: 12) {
                     metricPill("Countries", "\(scrobbleService.listenBrainzArtistMap.count)")
                     metricPill("Top Origin", countryLabel(for: scrobbleService.listenBrainzArtistMap.first?.countryCode))
-                    metricPill("Range", listenBrainzRange.title)
+                    if let artistMapRange {
+                        metricPill("Range", artistMapRange.title)
+                    }
                 }
 
                 VStack(spacing: 8) {
@@ -466,6 +484,16 @@ struct ChartsView: View {
         .padding(.horizontal, 10)
         .padding(.vertical, 7)
         .background(Color.white.opacity(0.06), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+    }
+
+    /// The id the same listen has in `latestScrobbles`, which keeps its loved state.
+    private func scrobbleID(for listen: ListenBrainzListen) -> String {
+        "listenbrainz-\(listen.id)"
+    }
+
+    private func isLoved(_ listen: ListenBrainzListen) -> Bool {
+        let id = scrobbleID(for: listen)
+        return scrobbleService.latestScrobbles.first { $0.id == id }?.loved ?? false
     }
 
     private func recordingSubtitle(_ recording: ListenBrainzRecordingStat) -> String {
@@ -550,7 +578,12 @@ struct ChartsView: View {
     private func refreshListenBrainzArchive(range: ListenBrainzStatsRange? = nil) async {
         let selectedRange = range ?? listenBrainzRange
         await scrobbleService.refreshListenBrainzStats(range: selectedRange)
+        guard selectedRange == listenBrainzRange else { return }
         await scrobbleService.refreshListenBrainzArtistMap(range: selectedRange)
+        guard selectedRange == listenBrainzRange else { return }
+        if scrobbleService.listenBrainzArtistMapStatus != AppLocalization.string("Failed to load artist origins") {
+            artistMapRange = selectedRange
+        }
         await scrobbleService.refreshListenBrainzArtistAffinity(range: selectedRange)
     }
 

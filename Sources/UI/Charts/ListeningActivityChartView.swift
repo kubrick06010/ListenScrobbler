@@ -5,13 +5,9 @@ struct ListeningActivityChartView: View {
     let activity: [ListenBrainzListeningActivity]
     let range: ListenBrainzStatsRange
 
-    private var visibleActivity: [ListenBrainzListeningActivity] {
-        Array(activity.suffix(28))
-    }
-
     var body: some View {
         GeometryReader { proxy in
-            let entries = visibleActivity
+            let entries = activity
             let labelStride = max(Int(ceil(Double(entries.count) / Double(max(Int(proxy.size.width / 72), 2)))), 1)
 
             Chart(Array(entries.enumerated()), id: \.element.id) { index, entry in
@@ -27,7 +23,7 @@ struct ListeningActivityChartView: View {
                         endPoint: .bottom
                     )
                 )
-                .accessibilityLabel(entry.label)
+                .accessibilityLabel(ListeningActivityPeriod.fullLabel(for: entry, range: range))
                 .accessibilityValue(AppLocalization.localizedStringWithFormat(
                     AppLocalization.string("%@ listens"),
                     AppLocalization.integer(entry.listenCount)
@@ -40,6 +36,8 @@ struct ListeningActivityChartView: View {
                 .interpolationMethod(.monotone)
                 .lineStyle(StrokeStyle(lineWidth: 2.2, lineCap: .round, lineJoin: .round))
                 .foregroundStyle(Color.accentColor.opacity(0.92))
+                // The area marks already describe the same values.
+                .accessibilityHidden(true)
             }
             .chartXAxis {
                 AxisMarks(values: Array(entries.indices.filter { $0.isMultiple(of: labelStride) })) { value in
@@ -47,7 +45,7 @@ struct ListeningActivityChartView: View {
                     AxisTick().foregroundStyle(.secondary.opacity(0.45))
                     AxisValueLabel {
                         if let index = value.as(Int.self), entries.indices.contains(index) {
-                            Text(shortLabel(entries[index]))
+                            Text(ListeningActivityPeriod.axisLabel(for: entries[index], range: range))
                                 .font(.custom("Avenir Next Medium", size: 10))
                         }
                     }
@@ -76,23 +74,5 @@ struct ListeningActivityChartView: View {
         .padding(.top, 8)
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Listening Activity")
-    }
-
-    private func shortLabel(_ activity: ListenBrainzListeningActivity) -> String {
-        if let from = activity.from {
-            if range == .allTime {
-                return from.formatted(
-                    .dateTime
-                        .month(.abbreviated)
-                        .year(.twoDigits)
-                        .locale(preferredAppLocale())
-                )
-            }
-            if range == .year {
-                return from.formatted(.dateTime.month(.abbreviated).locale(preferredAppLocale()))
-            }
-            return from.formatted(.dateTime.day().locale(preferredAppLocale()))
-        }
-        return String(activity.label.prefix(3))
     }
 }

@@ -744,14 +744,58 @@ final class MusicBrainzServiceTests: XCTestCase {
         XCTAssertEqual(MusicBrainzURLProtocol.requests.count, 3)
     }
 
+    func testArtistNameWithASlashStillGetsItsWikipediaSummary() async throws {
+        let service = makeService { request in
+            let url = request.url!
+            let response = HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil)!
+            let artist = #"{"id":"acdc","name":"AC/DC","relations":[{"type":"wikipedia","url":{"resource":"https://en.wikipedia.org/wiki/AC/DC"}}]}"#
+            switch (url.host, url.path) {
+            case ("en.wikipedia.org", _):
+                return (response, Data(#"{"extract":"Rock band."}"#.utf8))
+            case ("musicbrainz.org", "/ws/2/artist"):
+                return (response, Data("{\"artists\":[\(artist)]}".utf8))
+            case ("musicbrainz.org", "/ws/2/artist/acdc"):
+                return (response, Data(artist.utf8))
+            default:
+                throw URLError(.badURL)
+            }
+        }
+
+        let details = try await service.lookup(track: nil, artist: "AC/DC", release: nil)
+
+        XCTAssertEqual(details.artistSummary, "Rock band.")
+        XCTAssertEqual(details.artistSummaryURL?.absoluteString, "https://en.wikipedia.org/wiki/AC/DC")
+        XCTAssertTrue(MusicBrainzURLProtocol.requests.contains {
+            $0.url?.absoluteString == "https://en.wikipedia.org/api/rest_v1/page/summary/AC%2FDC"
+        })
+    }
+
+    func testLookupFailsWhenEverySearchFailsButKeepsPartialData() async throws {
+        let offline = makeService { _ in throw URLError(.notConnectedToInternet) }
+        do {
+            _ = try await offline.lookup(track: "Track", artist: "Artist", release: "Album")
+            XCTFail("An offline lookup must not look successful")
+        } catch {
+            XCTAssertEqual((error as? URLError)?.code, .notConnectedToInternet)
+        }
+
+        // One search that works, even without results, is enough to go on.
+        let partial = makeService { request in
+            guard request.url!.path.hasSuffix("/release") else { throw URLError(.timedOut) }
+            return Self.emptySearch(request)
+        }
+        let details = try await partial.lookup(track: "Track", artist: "Artist", release: "Album")
+        XCTAssertEqual(details.artistName, "Artist")
+    }
+
     func testUserAgentIdentifiesTheInstalledVersion() async throws {
         XCTAssertEqual(
-            MusicBrainzService.userAgent(version: "1.2.3"),
-            "ListenScrobbler/1.2.3 ( https://github.com/listenscrobbler )"
+            AppUserAgent.value(version: "1.2.3"),
+            "ListenScrobbler/1.2.3 ( https://github.com/kubrick06010/ListenScrobbler )"
         )
         XCTAssertEqual(
-            MusicBrainzService.userAgent(version: nil),
-            "ListenScrobbler/dev ( https://github.com/listenscrobbler )"
+            AppUserAgent.value(version: nil),
+            "ListenScrobbler/dev ( https://github.com/kubrick06010/ListenScrobbler )"
         )
 
         let service = makeService(handler: Self.emptySearch)
@@ -759,7 +803,7 @@ final class MusicBrainzServiceTests: XCTestCase {
         let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String
         XCTAssertEqual(
             MusicBrainzURLProtocol.requests.first?.value(forHTTPHeaderField: "User-Agent"),
-            MusicBrainzService.userAgent(version: version)
+            AppUserAgent.value(version: version)
         )
     }
 

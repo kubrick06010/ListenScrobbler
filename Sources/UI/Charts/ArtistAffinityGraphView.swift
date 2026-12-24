@@ -4,6 +4,7 @@ import AppKit
 import UniformTypeIdentifiers
 
 struct ArtistAffinityGraphView: View {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let graph: ArtistAffinityGraphSnapshot
     let onOpenArtist: (String) -> Void
     private let accent = Color(red: 1.0, green: 0.30, blue: 0.35)
@@ -24,7 +25,7 @@ struct ArtistAffinityGraphView: View {
                     .font(.custom("Avenir Next Medium", size: 11))
                     .foregroundStyle(.secondary)
                 Button("Reset") {
-                    withAnimation(.easeInOut(duration: 0.18)) {
+                    withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.18)) {
                         zoom = 1
                         accumulatedZoom = 1
                         offset = .zero
@@ -62,6 +63,9 @@ struct ArtistAffinityGraphView: View {
                                 .frame(width: nodeSize(node), height: nodeSize(node))
                             }
                             .buttonStyle(.plain)
+                            .help(node.displayName)
+                            .accessibilityLabel(node.displayName)
+                            .accessibilityValue(nodeKind(node))
                             .position(point)
 
                             if node.isSeed || node.connectionCount > 1 {
@@ -72,6 +76,7 @@ struct ArtistAffinityGraphView: View {
                                     .padding(.vertical, 2)
                                     .background(Color.black.opacity(0.45), in: RoundedRectangle(cornerRadius: 4, style: .continuous))
                                     .position(x: point.x, y: point.y + 16)
+                                    .accessibilityHidden(true)
                             }
                         }
                     }
@@ -102,6 +107,8 @@ struct ArtistAffinityGraphView: View {
                         }
                 )
             }
+            .accessibilityElement(children: .contain)
+            .accessibilityLabel("Affinity Network")
 
             HStack(spacing: 14) {
                 legendDot(accent, "Seeds")
@@ -149,6 +156,12 @@ struct ArtistAffinityGraphView: View {
         return .white.opacity(0.72)
     }
 
+    private func nodeKind(_ node: ArtistAffinityNode) -> Text {
+        if node.isSeed { return Text("Seeds") }
+        if node.connectionCount > 1 { return Text("Cross-linked") }
+        return Text("Related")
+    }
+
     private func nodeSize(_ node: ArtistAffinityNode) -> CGFloat {
         if node.isSeed { return 18 }
         if node.connectionCount > 1 { return 14 }
@@ -161,7 +174,7 @@ struct ArtistAffinityGraphView: View {
         return 1.2
     }
 
-    private func legendDot(_ color: Color, _ text: String) -> some View {
+    private func legendDot(_ color: Color, _ text: LocalizedStringKey) -> some View {
         HStack(spacing: 6) {
             Circle().fill(color).frame(width: 8, height: 8)
             Text(text)

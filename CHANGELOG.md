@@ -209,9 +209,9 @@
 - `xcodebuild test -project ListenScrobbler.xcodeproj -scheme ListenScrobbler -destination 'platform=macOS'`
 - `xcodebuild build -project ListenScrobbler.xcodeproj -scheme ListenScrobbleriOS -destination 'platform=iOS Simulator,name=iPhone 17 Pro,OS=26.5' CODE_SIGNING_ALLOWED=NO`
 - `xcodebuild build -project ListenScrobbler.xcodeproj -scheme ListenScrobbleriOS -destination 'platform=iOS Simulator,name=iPhone 17 Pro,OS=26.5' -derivedDataPath tmp/ios-simulator-verify CODE_SIGNING_ALLOWED=NO`
-- `xcodebuild build -project ListenScrobbler.xcodeproj -scheme ListenScrobbleriOS -destination 'platform=iOS,id=00008120-0004388834C3601E' -derivedDataPath tmp/ios-device-derived CODE_SIGN_STYLE=Automatic -allowProvisioningUpdates`
-- `xcrun devicectl device install app --device A04FE658-891B-575D-A47B-26424DACB600 tmp/ios-device-derived/Build/Products/Debug-iphoneos/ListenScrobbler.app`
-- `xcrun devicectl device process launch --device A04FE658-891B-575D-A47B-26424DACB600 --terminate-existing org.listenscrobbler.app.ios`
+- `xcodebuild build -project ListenScrobbler.xcodeproj -scheme ListenScrobbleriOS -destination 'platform=iOS,id=<device-udid>' -derivedDataPath tmp/ios-device-derived CODE_SIGN_STYLE=Automatic -allowProvisioningUpdates`
+- `xcrun devicectl device install app --device <device-id> tmp/ios-device-derived/Build/Products/Debug-iphoneos/ListenScrobbler.app`
+- `xcrun devicectl device process launch --device <device-id> --terminate-existing org.listenscrobbler.app.ios`
 - `bash -n tools/ios_device_validation.sh`
 - `git diff --check`
 
