@@ -1500,7 +1500,7 @@ final class ScrobbleServiceTests: XCTestCase {
     }
 
     private func isolatedListenBrainzService() -> ListenBrainzService {
-        let defaults = UserDefaults(suiteName: "ListenScrobblerTests-\(UUID().uuidString)")!
+        let defaults = InMemoryUserDefaults.make()
         let settingsStore = ListenBrainzSettingsStore(
             defaults: defaults,
             tokenStore: InMemoryListenBrainzTokenStore()
@@ -1534,7 +1534,7 @@ final class ScrobbleServiceTests: XCTestCase {
     private func configuredListenBrainzService(
         sessionProvider: @escaping @Sendable () -> URLSession
     ) -> ListenBrainzService {
-        let defaults = UserDefaults(suiteName: "ListenScrobblerTests-ListenBrainz-\(UUID().uuidString)")!
+        let defaults = InMemoryUserDefaults.make()
         let tokenStore = InMemoryListenBrainzTokenStore()
         let settingsStore = ListenBrainzSettingsStore(defaults: defaults, tokenStore: tokenStore)
         settingsStore.save(

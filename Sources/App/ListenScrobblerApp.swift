@@ -12,7 +12,7 @@ enum AppEvents {
 @main
 struct ListenScrobblerApp: App {
     @StateObject private var localizationController = LocalizationController()
-    @StateObject private var scrobbleService = ScrobbleService()
+    @StateObject private var scrobbleService = AppLaunchIsolation.makeScrobbleService()
     @StateObject private var launchAtLoginController = LaunchAtLoginController()
     @StateObject private var proxySettingsController = ProxySettingsController()
     @Environment(\.openWindow) private var openWindow
@@ -161,7 +161,7 @@ struct ListenScrobblerApp: App {
     }
 
     private func openWindowForUITestIfNeeded() {
-        guard ProcessInfo.processInfo.arguments.contains("--ui-test"),
+        guard ProcessInfo.processInfo.arguments.contains(AppLaunchIsolation.uiTestArgument),
               !didOpenUITestWindow else { return }
         didOpenUITestWindow = true
         DispatchQueue.main.async {
