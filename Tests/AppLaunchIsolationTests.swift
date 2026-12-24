@@ -42,6 +42,18 @@ final class AppLaunchIsolationTests: XCTestCase {
     }
 
     @MainActor
+    func testIsolatedServiceDoesNotKeepTheSubmissionsSwitch() {
+        // Given a UI test that switches submissions off.
+        let key = "scrobbling.enabled"
+        let stored = UserDefaults.standard.object(forKey: key) as? Bool
+        AppLaunchIsolation.makeIsolatedScrobbleService().toggleScrobbling()
+
+        // Then neither the developer's app nor the next test notices.
+        XCTAssertEqual(UserDefaults.standard.object(forKey: key) as? Bool, stored)
+        XCTAssertTrue(AppLaunchIsolation.makeIsolatedScrobbleService().scrobblingEnabled)
+    }
+
+    @MainActor
     func testIsolatedServiceCannotReachListenBrainzEvenWithAToken() async {
         // Given a UI test that types a token into Settings.
         let service = AppLaunchIsolation.makeIsolatedScrobbleService()

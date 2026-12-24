@@ -1,4 +1,5 @@
 import AppKit
+import WebKit
 import XCTest
 @testable import ListenScrobbler
 
@@ -298,6 +299,23 @@ final class NetworkConfigurationTests: XCTestCase {
 
     private func permissions(_ url: URL) throws -> Int? {
         (try FileManager.default.attributesOfItem(atPath: url.path)[.posixPermissions] as? NSNumber)?.intValue
+    }
+
+    @MainActor
+    func testWebViewsFollowTheProxySettingsOrStayAway() {
+        XCTAssertNotNil(WebViewProxy.configuration(for: ProxySettings()))
+        XCTAssertNil(WebViewProxy.configuration(for: ProxySettings(mode: .none)))
+        XCTAssertNil(WebViewProxy.configuration(for: ProxySettings(mode: .http, host: "proxy.test")))
+
+        for mode in [ProxyMode.http, .socks5] {
+            let configuration = WebViewProxy.configuration(for: ProxySettings(mode: mode, host: "proxy.test", port: 8080))
+            if #available(macOS 14.0, *) {
+                XCTAssertEqual(configuration?.websiteDataStore.proxyConfigurations.count, 1)
+                XCTAssertEqual(configuration?.websiteDataStore.isPersistent, false)
+            } else {
+                XCTAssertNil(configuration)
+            }
+        }
     }
 
     private func storedText(_ defaults: UserDefaults) -> String {

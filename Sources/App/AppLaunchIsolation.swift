@@ -41,6 +41,7 @@ enum AppLaunchIsolation {
             monitor: SilentPlayerMonitor(),
             sessionStore: VolatileAccountsStore(),
             queueStore: VolatileQueueStore(),
+            defaults: InMemoryUserDefaults.make(),
             reachabilityMonitor: SilentReachabilityMonitor()
         )
     }
@@ -152,10 +153,6 @@ private final class VolatileQueueStore: ScrobbleQueueStoring {
     let queueFileURL = URL(fileURLWithPath: "/dev/null")
     private var jobs: [ScrobbleSubmissionJob] = []
 
-    func load() -> [Track] { jobs.map(\.track) }
-    func save(_ tracks: [Track]) {
-        jobs = tracks.map { ScrobbleSubmissionJob(backend: .listenBrainz, track: $0) }
-    }
     func loadJobs() -> [ScrobbleSubmissionJob] { jobs }
     func saveJobs(_ jobs: [ScrobbleSubmissionJob]) { self.jobs = jobs }
 }
