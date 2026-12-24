@@ -19,7 +19,8 @@ protocol PlayerMonitor: AnyObject {
 
 // Player monitors produce normalized playback events; they should not decide
 // scrobble timing or submission policy. That keeps new adapters easy to add:
-// emit track/paused/resumed/stopped and let ScrobbleService handle the rest.
+// emit track/paused/resumed/stopped and let ScrobbleService handle the rest,
+// including recognizing a repeated trackStarted as a resume or a duplicate.
 final class MultiPlayerMonitor: PlayerMonitor {
     var onEvent: ((PlayerEvent) -> Void)?
     var statusDescription: String {

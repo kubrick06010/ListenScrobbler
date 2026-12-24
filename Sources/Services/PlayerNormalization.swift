@@ -68,6 +68,8 @@ enum PlayerNotificationNormalizer {
             return nil
         }
 
+        // "Playing" is sent for new tracks, resumes and replays alike. This type is
+        // stateless, so ScrobbleService decides which one it is.
         return .trackStarted(
             Track(
                 title: title,

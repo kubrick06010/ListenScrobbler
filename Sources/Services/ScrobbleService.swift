@@ -214,6 +214,8 @@ final class ScrobbleService: ObservableObject {
     private let queueStore: ScrobbleQueueStoring
 
     private var currentTrackStart: Date?
+    /// When playback last started or resumed, used to spot duplicate notifications.
+    private var lastPlaybackStartAt: Date?
     private var accumulatedPlayTime: TimeInterval = 0
     private var thresholdTask: Task<Void, Never>?
     private var nowPlayingTask: Task<Void, Never>?
@@ -2264,11 +2266,24 @@ final class ScrobbleService: ObservableObject {
     }
 
     private func handleTrackStarted(_ track: Track) {
+        // Players send the same "Playing" notification for a new track, a resume
+        // and a replay, so only the playback state here can tell them apart.
+        if let currentTrack, isSamePlayback(currentTrack, track), !hasPlayedThrough(currentTrack) {
+            if playbackState == "Paused" {
+                handleResumed()
+                return
+            }
+            if playbackState == "Playing", isDuplicatePlaybackStart() {
+                return
+            }
+        }
+
         finalizeCurrentTrackIfNeeded()
 
         currentTrack = track
         currentTrackArtworkResolution = track.artworkResolution
         currentTrackStart = .now
+        lastPlaybackStartAt = .now
         accumulatedPlayTime = min(
             max(0, Date().timeIntervalSince(track.startedAt)),
             max(0, track.duration)
@@ -2311,9 +2326,45 @@ final class ScrobbleService: ObservableObject {
         guard playbackState == "Paused", currentTrack != nil else { return }
         playbackState = "Playing"
         currentTrackStart = .now
+        lastPlaybackStartAt = .now
         scheduleThresholdCheck()
         scheduleNowPlayingIfNeeded()
         startProgressUpdates()
+    }
+
+    private func isSamePlayback(_ lhs: Track, _ rhs: Track) -> Bool {
+        // AppleScript metadata rounds durations to whole seconds.
+        let durationTolerance: TimeInterval = 2
+        return lhs.title == rhs.title
+            && lhs.artist == rhs.artist
+            && (lhs.album ?? "") == (rhs.album ?? "")
+            && abs(lhs.duration - rhs.duration) <= durationTolerance
+            && canonicalPlayerName(lhs.sourceApp) == canonicalPlayerName(rhs.sourceApp)
+    }
+
+    /// Music.app may post both its own and the legacy iTunes notification.
+    private func canonicalPlayerName(_ sourceApp: String?) -> String? {
+        sourceApp == "iTunes" ? "Apple Music" : sourceApp
+    }
+
+    /// A track that already played to its end cannot be resumed: playing it
+    /// again is a new listen. Requiring the threshold too means a pause in the
+    /// last seconds of a very short track does not discard an unearned listen.
+    private func hasPlayedThrough(_ track: Track) -> Bool {
+        let endTolerance: TimeInterval = 3
+        var played = accumulatedPlayTime
+        if let currentTrackStart {
+            played += max(0, Date().timeIntervalSince(currentTrackStart))
+        }
+        return played >= max(threshold(for: track), track.duration - endTolerance)
+    }
+
+    /// Whether a repeated "Playing" is close enough to the last start or resume
+    /// to be the same user action. Metadata lookups can delay the second one.
+    private func isDuplicatePlaybackStart() -> Bool {
+        let duplicateWindow: TimeInterval = 3
+        guard let lastPlaybackStartAt else { return false }
+        return abs(Date().timeIntervalSince(lastPlaybackStartAt)) <= duplicateWindow
     }
 
     private func handleStopped() {
@@ -2352,8 +2403,14 @@ final class ScrobbleService: ObservableObject {
         thresholdTask = Task {
             try? await Task.sleep(nanoseconds: UInt64(needed * 1_000_000_000))
             await MainActor.run {
+                // A resume keeps the same track, so the id check below cannot
+                // reject a timer that the preceding pause cancelled.
+                guard !Task.isCancelled else { return }
                 guard self.playbackState == "Playing", self.currentTrack?.id == track.id else { return }
                 self.updateElapsedPlayTime()
+                // Keep counting past the threshold so a finished track can be
+                // told apart from a paused one.
+                self.currentTrackStart = .now
                 self.queueIfEligible(track)
             }
         }
