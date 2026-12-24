@@ -21,7 +21,9 @@ jobs:
 
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Run tests
         run: |
@@ -29,3 +31,104 @@ jobs:
             -project ListenScrobbler.xcodeproj \
             -scheme ListenScrobbler \
             -destination 'platform=macOS'
+
+  # Runs the scripts of the release workflow, which otherwise would only run
+  # once a tag exists. Same runner as the release.
+  macos-package:
+    name: macOS release build
+    runs-on: macos-15
+    timeout-minutes: 30
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Build
+        run: |
+          xcodebuild build \
+            -project ListenScrobbler.xcodeproj \
+            -scheme ListenScrobbler \
+            -configuration Release \
+            -destination 'platform=macOS' \
+            -derivedDataPath "$RUNNER_TEMP/DerivedData" \
+            CODE_SIGN_INJECT_BASE_ENTITLEMENTS=NO
+
+      - name: Sign and verify
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          app="$RUNNER_TEMP/DerivedData/Build/Products/Release/ListenScrobbler.app"
+          settings="$(xcodebuild -showBuildSettings \
+            -project ListenScrobbler.xcodeproj \
+            -target ListenScrobbler \
+            -configuration Release)"
+          version="$(awk -F ' = ' '$1 ~ /^ *MARKETING_VERSION$/ { v = $2 } END { print v }' <<< "$settings")"
+          scripts/check-release-version.sh "v$version" "$version"
+          scripts/sign-macos-app.sh "$app"
+          scripts/verify-macos-app.sh "$app" "$version"
+
+  ios-build:
+    name: iOS build
+    # The default Xcode of this image has the iOS 26 SDK the app is developed
+    # with. The default of macos-15 is still Xcode 16.4.
+    runs-on: macos-26
+    timeout-minutes: 30
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Build for the simulator
+        run: |
+          xcodebuild -version
+          xcodebuild build \
+            -project ListenScrobbler.xcodeproj \
+            -scheme ListenScrobbleriOS \
+            -destination 'generic/platform=iOS Simulator' \
+            CODE_SIGNING_ALLOWED=NO
+
+  xcode-project:
+    name: Xcode project matches project.yml
+    runs-on: macos-15
+    timeout-minutes: 10
+
+    env:
+      # Another XcodeGen version may write the project differently. Update both
+      # values together and regenerate the project in the same commit.
+      XCODEGEN_VERSION: 2.45.2
+      XCODEGEN_SHA256: b1c92c5213884ed3c4282d99126832feb9a36e9e036b93ca4b47261833faed90
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install XcodeGen
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          curl --fail --silent --show-error --location --retry 3 \
+            --output "$RUNNER_TEMP/xcodegen.zip" \
+            "https://github.com/yonaskolb/XcodeGen/releases/download/${XCODEGEN_VERSION}/xcodegen.zip"
+          echo "$XCODEGEN_SHA256  $RUNNER_TEMP/xcodegen.zip" | shasum -a 256 --check
+          unzip -q "$RUNNER_TEMP/xcodegen.zip" -d "$RUNNER_TEMP"
+
+      - name: Compare project
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          "$RUNNER_TEMP/xcodegen/bin/xcodegen" generate
+          if [[ -n "$(git status --porcelain -- ListenScrobbler.xcodeproj)" ]]; then
+            git --no-pager diff --stat -- ListenScrobbler.xcodeproj
+            git --no-pager diff -- ListenScrobbler.xcodeproj
+            echo "::error::ListenScrobbler.xcodeproj does not match project.yml. Run 'xcodegen generate' with XcodeGen $XCODEGEN_VERSION and commit the result."
+            exit 1
+          fi

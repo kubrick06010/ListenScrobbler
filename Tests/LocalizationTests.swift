@@ -15,14 +15,8 @@ final class LocalizationTests: XCTestCase {
     }
 
     func testLanguageStorePersistsCanonicalIdentifierAndFallsBackSafely() throws {
-        let primarySuite = "LocalizationTests-primary-\(UUID().uuidString)"
-        let fallbackSuite = "LocalizationTests-fallback-\(UUID().uuidString)"
-        let primary = try XCTUnwrap(UserDefaults(suiteName: primarySuite))
-        let fallback = try XCTUnwrap(UserDefaults(suiteName: fallbackSuite))
-        defer {
-            primary.removePersistentDomain(forName: primarySuite)
-            fallback.removePersistentDomain(forName: fallbackSuite)
-        }
+        let primary = InMemoryUserDefaults.make()
+        let fallback = InMemoryUserDefaults.make()
 
         let store = AppLanguageStore(
             primaryDefaults: primary,
@@ -95,9 +89,7 @@ final class LocalizationTests: XCTestCase {
 
     @MainActor
     func testLocalizationControllerPersistsSelectionForNextLaunchAtomically() throws {
-        let suiteName = "LocalizationTests-controller-\(UUID().uuidString)"
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
-        defer { defaults.removePersistentDomain(forName: suiteName) }
+        let defaults = InMemoryUserDefaults.make()
         let store = AppLanguageStore(
             primaryDefaults: defaults,
             fallbackDefaults: defaults

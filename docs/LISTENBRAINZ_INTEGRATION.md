@@ -51,7 +51,7 @@ ListenBrainz in `ListenScrobbler` should cover:
 
 Already present in the app:
 
-- app-owned local token storage under Application Support
+- app-owned local token storage: Application Support on macOS, Keychain on iOS
 - token validation and username resolution
 - native JSON submission for `playing_now` and completed listens
 - free Account export for recent ListenBrainz listens and pending local
@@ -63,6 +63,9 @@ Already present in the app:
 - iOS tap-through detail routes for recent listens, including recording,
   release, artist, ListenBrainz action, and external-link context
 - followers, following, and recommendation flows
+- compatibility comparison between users, on macOS
+- retries with backoff in the client core, following the wait time ListenBrainz
+  sends when it limits requests
 - playlist and pin support
 - love/unlove support for the current track through recording feedback
 - artist origins and artist affinity graph experiments
@@ -72,16 +75,14 @@ Already present in the app:
 - macOS and iOS artist biography sheets sourced through
   MusicBrainz-linked Wikidata/Wikipedia identities when available
 - shared string-catalog localization infrastructure for macOS and iOS, with
-  English and Spanish as the first reviewed locales
+  the languages listed in `docs/LOCALIZATION.md`
 - deterministic tests for the core ListenBrainz flows already implemented
 
 Still incomplete:
 
-- compatibility view and overlap UX for comparing users
-- richer retry and rate-limit handling in the client core
 - OpenAPI-aligned fixtures for broader payload coverage
 - MusicBrainz enrichment and metadata quality surfacing
-- JSPF import/export and local resolution workflows
+- resolving imported JSPF playlists against local files
 
 ## Account Model
 
@@ -94,7 +95,7 @@ ListenBrainz settings should remain centered on:
 - optional custom base URL for compatible deployments
 - toggles for `playing_now` and completed listens when needed
 
-The token is stored in `~/Library/Application Support/ListenScrobbler/Secrets/listenbrainz-token` with user-only file permissions. This avoids repeated macOS Keychain prompts during local development builds. Non-sensitive state such as "token present" is cached separately to keep launch and test flows quiet.
+On macOS the token is stored in `~/Library/Application Support/ListenScrobbler/Secrets/listenbrainz-token` with user-only file permissions. This avoids repeated Keychain prompts for builds without a stable signature. On iOS the token is stored in the Keychain. [`PRIVACY.md`](PRIVACY.md) lists everything the app stores and sends. Non-sensitive state such as "token present" is cached separately to keep launch and test flows quiet.
 
 ## Submission Model
 
@@ -132,9 +133,9 @@ Payload shape:
         "track_name": "The Rip",
         "release_name": "Third",
         "additional_info": {
-          "media_player": "ListenScrobbler",
+          "media_player": "Spotify",
           "submission_client": "ListenScrobbler",
-          "submission_client_version": "1.0.0"
+          "submission_client_version": "1.1.7"
         }
       }
     }
@@ -147,8 +148,8 @@ Mapping from app `Track`:
 - `track.title` -> `track_name`
 - `track.artist` -> `artist_name`
 - `track.album` -> `release_name`
-- scrobble completion time -> `listened_at`
-- `track.sourceApp` -> `additional_info.media_player` when useful
+- time playback started (`track.startedAt`) -> `listened_at`
+- `track.sourceApp` -> `additional_info.media_player`
 
 When sending `playing_now`, ListenScrobbler requests `return_msid=true`. ListenBrainz can return a `recording_msid` for the now-playing listen, which the app keeps with the current track and reuses for feedback when no MusicBrainz recording MBID is available.
 
@@ -284,11 +285,8 @@ Fixtures should prefer payloads cross-checked against the ListenBrainz OpenAPI s
 
 ## Next Steps
 
-1. Add compatibility UI and "artists in common" to `Social`.
-2. Refactor `ListenBrainzService` around a shared request pipeline with retry/backoff.
-3. Broaden OpenAPI-aligned fixtures and tests for mobile actions, Search, Radio,
+1. Broaden OpenAPI-aligned fixtures and tests for mobile actions, Search, Radio,
    export, and biography edge cases.
-4. Expand free Account export toward versioned local archive artifacts and
+2. Expand free Account export toward versioned local archive artifacts and
    playlist-compatible formats.
-5. Add JSPF export/import groundwork.
-6. Add MusicBrainz enrichment and provenance surfacing.
+3. Add MusicBrainz enrichment and provenance surfacing.
