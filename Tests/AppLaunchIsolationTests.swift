@@ -36,7 +36,6 @@ final class AppLaunchIsolationTests: XCTestCase {
         XCTAssertFalse(service.isAuthenticated)
         XCTAssertFalse(service.listenBrainzEnabled)
         XCTAssertNil(service.listenBrainzUsername)
-        XCTAssertTrue(service.storedAccounts.isEmpty)
         XCTAssertTrue(service.queuedSubmissionJobs.isEmpty)
         XCTAssertEqual(service.queueFilePath, "/dev/null", "The real queue file must not be opened.")
     }

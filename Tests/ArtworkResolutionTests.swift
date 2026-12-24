@@ -225,34 +225,17 @@ final class ArtworkResolutionTests: XCTestCase {
             recordingMbid: nil,
             recordingMsid: nil
         )
-        let similarAlbum = CompatibilitySimilarAlbum(
-            id: "album-1",
-            name: "Album",
-            artist: "Artist",
-            imageURL: Fixture.album.url,
-            url: nil
-        )
         let similarArtist = CompatibilitySimilarArtist(
             id: "artist-1",
             name: "Artist",
             imageURL: Fixture.artist.url,
             url: nil
         )
-        let topArtist = CompatibilityTopArtist(
-            id: "top-1",
-            name: "Artist",
-            playcount: 10,
-            imageURL: Fixture.artist.url,
-            url: nil
-        )
 
         XCTAssertEqual(history.artworkResolution?.level, .track)
         XCTAssertNil(history.imageURL)
-        XCTAssertEqual(similarAlbum.artworkResolution?.level, .album)
-        XCTAssertNil(similarAlbum.artworkResolution?.automaticArtworkResolution)
         XCTAssertEqual(similarArtist.artworkResolution?.level, .artist)
         XCTAssertNil(similarArtist.artworkResolution?.automaticArtworkResolution)
-        XCTAssertEqual(topArtist.artworkResolution?.provider, .compatibilityAPI)
     }
 
     func testAnonymousResolverUsesCorrelatedDeezerArtistWithoutCredentials() async throws {

@@ -31,27 +31,6 @@ enum WebViewProxy {
     }
 }
 
-/// Shows a profile in the app, or offers the browser when a page loaded in the
-/// app would bypass the proxy settings.
-struct ProfilePageView: View {
-    let url: URL
-    @Environment(\.openURL) private var openURL
-    @State private var configuration = WebViewProxy.configuration(for: ProxySettingsStore.app.load())
-
-    var body: some View {
-        if let configuration {
-            ProfileWebView(url: url, configuration: configuration)
-        } else {
-            VStack(spacing: 10) {
-                Text("Pages cannot be shown here with the current proxy settings.")
-                    .font(.custom("Avenir Next Medium", size: 12))
-                    .foregroundStyle(.secondary)
-                Button("Open in Browser") { openURL(url) }
-            }
-        }
-    }
-}
-
 struct ProfileWebView: NSViewRepresentable {
     let url: URL
     let configuration: WKWebViewConfiguration

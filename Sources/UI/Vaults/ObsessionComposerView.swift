@@ -1,5 +1,4 @@
 import SwiftUI
-import WebKit
 import AppKit
 import UniformTypeIdentifiers
 
@@ -115,8 +114,8 @@ struct ObsessionComposerView: View {
         isSameVaultTrack(
             artist: artist,
             track: track,
-            otherArtist: scrobbleService.currentTrackDetails?.artist ?? scrobbleService.currentTrack?.artist,
-            otherTrack: scrobbleService.currentTrackDetails?.name ?? scrobbleService.currentTrack?.title
+            otherArtist: scrobbleService.currentTrack?.artist,
+            otherTrack: scrobbleService.currentTrack?.title
         )
     }
 
@@ -125,7 +124,7 @@ struct ObsessionComposerView: View {
     }
 
     private var resolvedSourceURL: String? {
-        matchingDraft?.sourceURL ?? (matchesCurrentTrack ? scrobbleService.currentTrackDetails?.url : nil)
+        matchingDraft?.sourceURL
     }
 
     private var resolvedImageURL: String? {

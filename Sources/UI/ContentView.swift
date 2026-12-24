@@ -89,12 +89,6 @@ struct DeepLinkTarget: Identifiable, Equatable {
 // and inspector presentation from provider models. When adding a new surface,
 // prefer threading one of these lightweight intents through ContentView rather
 // than passing service internals deep into child views.
-struct SocialGraphTarget: Identifiable, Equatable {
-    let id: String
-    let user: String
-    let profileURL: String?
-}
-
 struct ShareDraft: Identifiable, Equatable {
     let id = UUID()
     let kind: SharedMusicEntry.EntityKind
@@ -146,7 +140,6 @@ struct ContentView: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @EnvironmentObject private var scrobbleService: ScrobbleService
     @AppStorage("ui.detailInspectorWidth") private var detailInspectorWidth = 560.0
-    @AppStorage("ui.socialInspectorWidth") private var socialInspectorWidth = 860.0
     @AppStorage("experimental.vault.enabled") private var vaultEnabled = true
     @AppStorage("experimental.shared.enabled") private var sharedVaultEnabled = true
     @AppStorage("experimental.obsessions.enabled") private var obsessionsVaultEnabled = true
@@ -157,8 +150,6 @@ struct ContentView: View {
     @State private var scrobblesQuery = ""
     @State private var recommendationDraft: RecommendationComposerDraft?
     @State private var deepLinkTarget: DeepLinkTarget?
-    @State private var socialGraphTarget: SocialGraphTarget?
-    @State private var selectedProfileURL: URL?
     @State private var isDiagnosticsPresented = false
     @State private var isOpenMusicOnboardingPresented = false
     @State private var shareDraft: ShareDraft?
@@ -189,13 +180,6 @@ struct ContentView: View {
                         minimum: 500,
                         maximumRatio: 0.46,
                         hardCap: 860
-                    )
-                    let resolvedSocialWidth = clampedInspectorWidth(
-                        preferred: socialInspectorWidth,
-                        availableWidth: availableWidth,
-                        minimum: 720,
-                        maximumRatio: 0.68,
-                        hardCap: 1180
                     )
 
                     ZStack {
@@ -312,87 +296,6 @@ struct ContentView: View {
                                 .transition(.move(edge: .trailing))
                             }
                             .animation(panelAnimation, value: deepLinkTarget.id)
-                            .accessibilityElement(children: .contain)
-                            .accessibilityAddTraits(.isModal)
-                        }
-
-                        if let socialGraphTarget {
-                            appModalScrim
-                                .ignoresSafeArea()
-                                .accessibilityHidden(true)
-                                .onTapGesture {
-                                    withAnimation(panelAnimation) {
-                                        self.socialGraphTarget = nil
-                                        self.selectedProfileURL = nil
-                                    }
-                                }
-
-                            HStack(spacing: 0) {
-                                Spacer()
-                                InspectorResizeHandle(
-                                    width: $socialInspectorWidth,
-                                    minimum: 720,
-                                    maximum: min(1180, availableWidth * 0.68)
-                                )
-                                VStack(alignment: .leading, spacing: 10) {
-                                    HStack {
-                                        Button {
-                                            withAnimation(panelAnimation) {
-                                                self.socialGraphTarget = nil
-                                                self.selectedProfileURL = nil
-                                            }
-                                        } label: {
-                                            Label("Back", systemImage: "chevron.left")
-                                                .font(.custom("Avenir Next Medium", size: 14))
-                                        }
-                                        .buttonStyle(.plain)
-                                        Spacer()
-                                        Text("Separation Graph: \(socialGraphTarget.user)")
-                                            .font(.custom("Avenir Next Demi Bold", size: 16))
-                                    }
-
-                                    Text(scrobbleService.separationStatus)
-                                        .font(.custom("Avenir Next Medium", size: 12))
-                                        .foregroundStyle(.secondary)
-
-                                    if let graph = scrobbleService.socialGraph, !graph.nodes.isEmpty {
-                                        InteractiveSeparationGraphView(graph: graph) { username in
-                                            selectedProfileURL = userProfileURL(username: username)
-                                        }
-                                        .frame(height: 300)
-                                        .appPanelStyle()
-                                    } else {
-                                        Text("No graph data available.")
-                                            .font(.custom("Avenir Next Medium", size: 12))
-                                            .foregroundStyle(.secondary)
-                                            .appPanelStyle()
-                                    }
-
-                                    if let selectedProfileURL {
-                                        ProfilePageView(url: selectedProfileURL)
-                                            .frame(maxWidth: .infinity, maxHeight: .infinity)
-                                            .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
-                                            .overlay(
-                                                RoundedRectangle(cornerRadius: 10, style: .continuous)
-                                                    .stroke(Color.white.opacity(0.12), lineWidth: 1)
-                                            )
-                                    } else {
-                                        Text("Click a node to open profile in-app.")
-                                            .font(.custom("Avenir Next Medium", size: 12))
-                                            .foregroundStyle(.secondary)
-                                            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .center)
-                                            .appPanelStyle()
-                                    }
-                                }
-                                .padding(16)
-                                .frame(width: resolvedSocialWidth, height: min(max(760, proxy.size.height - 24), 980))
-                                .background(appSidebarBackground)
-                                .overlay(alignment: .leading) {
-                                    Rectangle().fill(appDividerColor).frame(width: 1)
-                                }
-                                .transition(.move(edge: .trailing))
-                            }
-                            .animation(panelAnimation, value: socialGraphTarget.id)
                             .accessibilityElement(children: .contain)
                             .accessibilityAddTraits(.isModal)
                         }
@@ -704,39 +607,6 @@ struct ContentView: View {
         Task {
             await scrobbleService.inspect(scrobble: item)
         }
-    }
-
-    private func openSocialGraph(for neighbour: CompatibilityNeighbour) {
-        openSocialGraph(forUser: neighbour.user, profileURL: neighbour.profileURL)
-    }
-
-    private func openSocialGraph(forUser user: String, profileURL: String?) {
-        withAnimation(panelAnimation) {
-            deepLinkTarget = nil
-            socialGraphTarget = SocialGraphTarget(
-                id: user.lowercased(),
-                user: user,
-                profileURL: profileURL
-            )
-            selectedProfileURL = profileURLString(profileURL, fallbackUser: user)
-        }
-        Task {
-            await scrobbleService.prepareSocialGraph(for: user)
-        }
-    }
-
-    private func profileURLString(_ raw: String?, fallbackUser: String) -> URL? {
-        if let raw, let url = URL(string: raw) {
-            return url
-        }
-        return userProfileURL(username: fallbackUser)
-    }
-
-    private func userProfileURL(username: String) -> URL? {
-        var allowed = CharacterSet.urlPathAllowed
-        allowed.remove(charactersIn: "/")
-        let encoded = username.addingPercentEncoding(withAllowedCharacters: allowed) ?? username
-        return URL(string: "https://listenbrainz.org/user/\(encoded)")
     }
 
     private func clampedInspectorWidth(
