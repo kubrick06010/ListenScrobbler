@@ -1091,23 +1091,24 @@ final class ScrobbleServiceTests: XCTestCase {
                 sleepLatch: SleepLatch(),
                 monitor: monitor
             )
-            monitor.emit(.trackStarted(makePlayback(duration: 180, playedFor: seconds)))
+            // The start is estimated from the position in the track.
+            monitor.emit(.trackStarted(makePlayback(duration: 300, playedFor: seconds)))
             await settlePlayerEvents()
             let jobs = service.queuedSubmissionJobs
             await service.submitQueued()
             return jobs
         }
-        let first = await launchAndDetect(playedFor: 100)
+        let first = await launchAndDetect(playedFor: 440)
         XCTAssertEqual(first.count, 1)
 
-        let second = await launchAndDetect(playedFor: 101)
-        XCTAssertTrue(second.isEmpty, "The same playback must not be counted twice.")
+        for position in [441.0, 280, 200] {
+            let again = await launchAndDetect(playedFor: position)
+            XCTAssertTrue(again.isEmpty, "The same playback, also after a pause, must not be counted twice.")
+        }
 
-        // Then playing the track again later still counts.
-        let replay = await launchAndDetect(playedFor: 0)
-        XCTAssertTrue(replay.isEmpty)
-        let store = ScrobbleQueueStore(appSupportRoot: root)
-        XCTAssertTrue(store.claimListen(makePlayback(duration: 180, playedFor: 0), minimumSpacing: 90))
+        // Then a second round of the same track is a listen of its own.
+        let replay = await launchAndDetect(playedFor: 151)
+        XCTAssertEqual(replay.count, 1)
     }
 
     @MainActor
@@ -1125,6 +1126,400 @@ final class ScrobbleServiceTests: XCTestCase {
 
         XCTAssertEqual(service.currentTrack, original)
         XCTAssertEqual(service.queuedScrobbles.count, 1)
+    }
+
+    // MARK: - Play time
+
+    @MainActor
+    func testTimeAsleepDoesNotCountAsListening() async {
+        // Given a track 0.3 seconds away from being counted when the Mac goes
+        // to sleep: time passes, but the playback clock stands still.
+        var uptime: TimeInterval = 1_000
+        let monitor = TestMonitor()
+        let service = makeQueueService(
+            api: MockAPI(), listenBrainz: isolatedListenBrainzService(), queueStore: InMemoryQueueStore(),
+            sleepLatch: SleepLatch(), monitor: monitor, playbackClock: { uptime }
+        )
+        monitor.emit(.trackStarted(makePlayback(duration: 180, playedFor: 89.7)))
+        try? await Task.sleep(nanoseconds: 700_000_000)
+        XCTAssertTrue(service.queuedSubmissionJobs.isEmpty)
+
+        // When it plays on after waking up.
+        uptime += 1
+        await waitUntil { !service.queuedSubmissionJobs.isEmpty }
+
+        XCTAssertEqual(service.elapsedForCurrentTrack, 90.7, accuracy: 0.2)
+    }
+
+    @MainActor
+    func testNowPlayingIsSentForTheNextTrackWhileThePreviousRequestIsRunning() async {
+        let session = makeMockedSession { request in
+            Thread.sleep(forTimeInterval: 0.3)
+            let response = HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!
+            return (response, Data(#"{"status":"ok"}"#.utf8))
+        }
+        let monitor = TestMonitor()
+        let sleepLatch = SleepLatch()
+        let service = makeQueueService(
+            api: signedOutAPI(), listenBrainz: configuredListenBrainzService(urlSession: session),
+            queueStore: InMemoryQueueStore(), sleepLatch: sleepLatch, monitor: monitor
+        )
+        monitor.emit(.trackStarted(makeTrack(title: "One", duration: 180)))
+        await settlePlayerEvents()
+        await sleepLatch.release(1)
+        await waitUntil { self.listenBrainzSubmissionCount == 1 }
+
+        monitor.emit(.trackStarted(makeTrack(title: "Two", duration: 180)))
+        try? await Task.sleep(nanoseconds: 500_000_000)
+        await sleepLatch.release(1)
+
+        await waitUntil { self.listenBrainzSubmissionCount == 2 }
+        withExtendedLifetime(service) {}
+    }
+
+    // MARK: - Details of the current track and the inspector
+
+    @MainActor
+    func testLoveRightAfterATrackChangeIsNotSentForThePreviousSong() async {
+        // Given song One with its details loaded, and a slow lookup for Two.
+        let session = makeMetadataSession(slow: ["Two": 1])
+        let monitor = TestMonitor()
+        let service = makeQueueService(
+            api: signedOutAPI(), listenBrainz: configuredListenBrainzService(urlSession: session),
+            queueStore: InMemoryQueueStore(), sleepLatch: SleepLatch(), monitor: monitor, musicBrainzSession: session
+        )
+        monitor.emit(.trackStarted(makeTrack(title: "One", duration: 200)))
+        await waitUntil(timeoutNanoseconds: 9_000_000_000) { service.currentArtistDetails != nil }
+        XCTAssertEqual(service.currentOpenEntityDetails?.recordingMBID, "rec-One")
+
+        // When the same playback resumes, the details stay.
+        monitor.emit(.paused)
+        monitor.emit(.trackStarted(makeTrack(title: "One", duration: 200)))
+        await settlePlayerEvents()
+        XCTAssertEqual(service.currentOpenEntityDetails?.recordingMBID, "rec-One")
+
+        // When the next song starts and is loved at once.
+        monitor.emit(.trackStarted(makeTrack(title: "Two", duration: 200)))
+        await settlePlayerEvents()
+        XCTAssertNil(service.currentOpenEntityDetails)
+        XCTAssertNil(service.currentArtistDetails)
+        await service.toggleCurrentTrackLove()
+
+        let feedback = MockURLProtocol.requests.filter { $0.url?.path == "/1/feedback/recording-feedback" }.map(Self.bodyText)
+        XCTAssertFalse(feedback.contains { $0.contains("rec-One") }, "Feedback sent: \(feedback)")
+        XCTAssertEqual(feedback.count, 1)
+        XCTAssertTrue(service.listenBrainzCurrentTrackLoved)
+    }
+
+    @MainActor
+    func testLoveThatEndsAfterATrackChangeDoesNotMarkTheNewSong() async {
+        let session = makeMetadataSession(slow: ["/1/feedback/recording-feedback": 0.5])
+        let monitor = TestMonitor()
+        let service = makeQueueService(
+            api: signedOutAPI(), listenBrainz: configuredListenBrainzService(urlSession: session),
+            queueStore: InMemoryQueueStore(), sleepLatch: SleepLatch(), monitor: monitor, musicBrainzSession: session
+        )
+        monitor.emit(.trackStarted(makeTrack(title: "One", duration: 200)))
+        await waitUntil(timeoutNanoseconds: 9_000_000_000) { service.currentOpenEntityDetails != nil }
+        let love = Task { await service.toggleCurrentTrackLove() }
+        try? await Task.sleep(nanoseconds: 150_000_000)
+
+        monitor.emit(.trackStarted(makeTrack(title: "Two", duration: 200)))
+        await love.value
+
+        XCTAssertEqual(service.currentTrack?.title, "Two")
+        XCTAssertFalse(service.listenBrainzCurrentTrackLoved)
+        XCTAssertFalse(service.isUpdatingListenBrainzFeedback)
+        XCTAssertFalse(service.listenBrainzFeedbackStatus.contains("One"))
+    }
+
+    @MainActor
+    func testSlowInspectionDoesNotReplaceTheNextOne() async {
+        let session = makeMetadataSession(slow: ["One": 0.6])
+        let service = makeQueueService(
+            api: signedOutAPI(), listenBrainz: configuredListenBrainzService(urlSession: session),
+            queueStore: InMemoryQueueStore(), sleepLatch: SleepLatch(), musicBrainzSession: session
+        )
+        let first = Task { await service.inspect(track: "One", artist: "Artist") }
+        try? await Task.sleep(nanoseconds: 100_000_000)
+        service.clearInspection()
+        await service.inspect(track: "Two", artist: "Artist")
+        await first.value
+
+        XCTAssertEqual(service.inspectedOpenEntityDetails?.recordingMBID, "rec-Two")
+        XCTAssertEqual(service.inspectStatus, AppLocalization.string("Loaded open metadata"))
+        XCTAssertNotNil(service.inspectedOpenEnrichment)
+
+        service.clearInspection()
+        XCTAssertNil(service.inspectedOpenEnrichment)
+        XCTAssertNil(service.inspectedOpenEntityDetails)
+    }
+
+    // MARK: - Accounts
+
+    @MainActor
+    func testListensAreOnlySentToTheAccountThatHeardThem() async {
+        // Given a listen of "tester", queued before owners were recorded.
+        let session = makeAccountSession(users: ["test-token": "tester", "other-token": "other"])
+        let queueStore = InMemoryQueueStore()
+        queueStore.saveJobs([ScrobbleSubmissionJob(backend: .listenBrainz, track: makeTrack(title: "Tester's", duration: 180))])
+        let monitor = TestMonitor()
+        let service = makeQueueService(
+            api: signedOutAPI(), listenBrainz: configuredListenBrainzService(urlSession: session),
+            queueStore: queueStore, sleepLatch: SleepLatch(), monitor: monitor
+        )
+        XCTAssertEqual(queueStore.loadJobs().map(\.owner), ["tester"])
+        service.disconnectListenBrainz()
+
+        // When someone else connects, without validating the token, and listens.
+        await configureListenBrainz(service, token: "other-token")
+        XCTAssertNil(service.listenBrainzUsername)
+        monitor.emit(.trackStarted(makeTrack(title: "Other's", duration: 180)))
+        await settlePlayerEvents()
+        service.queueCurrentTrack()
+        await service.submitQueued()
+
+        // Then only their listen is sent, and the other one waits, visibly.
+        XCTAssertEqual(submittedListens(), ["Token other-token Other's"])
+        XCTAssertEqual(service.listenBrainzUsername, "other")
+        XCTAssertEqual(service.queuedSubmissionJobs.map(\.track.title), ["Tester's"])
+        XCTAssertTrue(service.queuedSubmissionJobs.allSatisfy(service.belongsToAnotherUser))
+        XCTAssertFalse(service.isRetryScheduled)
+
+        // When the first account returns.
+        await configureListenBrainz(service, token: "test-token")
+        await service.submitQueued()
+        XCTAssertEqual(submittedListens(), ["Token other-token Other's", "Token test-token Tester's"])
+        XCTAssertTrue(service.queuedSubmissionJobs.isEmpty)
+    }
+
+    @MainActor
+    func testNothingIsSentWhileTheOwnerOfANewTokenIsUnknown() async {
+        // Given a server that cannot be asked whose the token is.
+        let session = makeMockedSession { request in
+            if request.url?.path == "/1/validate-token" { throw URLError(.timedOut) }
+            let response = HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!
+            return (response, Data(#"{"status":"ok"}"#.utf8))
+        }
+        let queueStore = InMemoryQueueStore()
+        queueStore.saveJobs([ScrobbleSubmissionJob(backend: .listenBrainz, track: makeTrack(duration: 180))])
+        let service = makeQueueService(
+            api: signedOutAPI(), listenBrainz: configuredListenBrainzService(urlSession: session),
+            queueStore: queueStore, sleepLatch: SleepLatch()
+        )
+
+        await configureListenBrainz(service, token: "other-token")
+        await service.submitQueued()
+
+        XCTAssertEqual(listenBrainzSubmissionCount, 0)
+        XCTAssertEqual(queueStore.loadJobs().map(\.attempts), [0])
+        XCTAssertTrue(service.isRetryScheduled)
+    }
+
+    @MainActor
+    func testListensStillReachACompatibleServerWithoutTokenValidation() async {
+        let session = makeMockedSession { request in
+            let isKnown = request.url?.path == "/1/submit-listens"
+            let response = HTTPURLResponse(url: request.url!, statusCode: isKnown ? 200 : 404, httpVersion: nil, headerFields: nil)!
+            return (response, Data((isKnown ? #"{"status":"ok"}"# : "").utf8))
+        }
+        let monitor = TestMonitor()
+        let service = makeQueueService(
+            api: signedOutAPI(), listenBrainz: configuredListenBrainzService(urlSession: session),
+            queueStore: InMemoryQueueStore(), sleepLatch: SleepLatch(), monitor: monitor
+        )
+        await configureListenBrainz(service, token: "local-token")
+        monitor.emit(.trackStarted(makeTrack(duration: 180)))
+        await settlePlayerEvents()
+        service.queueCurrentTrack()
+        await service.submitQueued()
+
+        XCTAssertEqual(listenBrainzSubmissionCount, 1)
+        XCTAssertTrue(service.queuedSubmissionJobs.isEmpty)
+    }
+
+    @MainActor
+    func testANewTokenOrADisconnectRemovesTheDataOfTheOldAccount() async {
+        let service = makeQueueService(
+            api: signedOutAPI(), listenBrainz: configuredListenBrainzService(urlSession: makeMetadataSession()),
+            queueStore: InMemoryQueueStore(), sleepLatch: SleepLatch()
+        )
+        func assertLoaded(_ isLoaded: Bool, line: UInt = #line) {
+            XCTAssertEqual(service.listenBrainzUsername != nil, isLoaded, line: line)
+            XCTAssertEqual(service.listenBrainzStats != nil, isLoaded, line: line)
+            XCTAssertEqual(!service.latestScrobbles.isEmpty, isLoaded, line: line)
+            XCTAssertEqual(service.listenBrainzAuthenticated, isLoaded, line: line)
+        }
+        await service.refreshScrobbles()
+        await service.refreshListenBrainzStats()
+        assertLoaded(true)
+
+        await configureListenBrainz(service, token: "test-token")
+        assertLoaded(true)
+        await configureListenBrainz(service, token: "other-token")
+        assertLoaded(false)
+
+        await service.validateListenBrainz()
+        await service.refreshScrobbles()
+        assertLoaded(true)
+        service.disconnectListenBrainz()
+        assertLoaded(false)
+    }
+
+    // MARK: - Charts
+
+    @MainActor
+    func testLastChosenRangeWinsAndSurvivesValidation() async {
+        // Given the charts page loading a slow week.
+        let service = makeQueueService(
+            api: signedOutAPI(),
+            listenBrainz: configuredListenBrainzService(urlSession: makeMetadataSession(slow: ["range=week": 0.5])),
+            queueStore: InMemoryQueueStore(), sleepLatch: SleepLatch()
+        )
+        let week = Task {
+            await service.refreshListenBrainzStats(range: .week)
+            await service.refreshListenBrainzArtistMap(range: .week)
+            await service.refreshListenBrainzArtistAffinity(range: .week)
+        }
+        try? await Task.sleep(nanoseconds: 100_000_000)
+
+        // When the user picks the month.
+        await service.refreshListenBrainzStats(range: .month)
+        await service.refreshListenBrainzArtistMap(range: .month)
+        await week.value
+
+        XCTAssertEqual(service.listenBrainzStats?.range, .month)
+        XCTAssertFalse(artistMapRanges().contains("week"))
+
+        // When the token is validated, which reloads the charts.
+        await service.validateListenBrainz()
+        XCTAssertEqual(service.listenBrainzStats?.range, .month)
+        XCTAssertEqual(Set(artistMapRanges()), ["month"])
+    }
+
+    @MainActor
+    func testLeavingAPageIsNotReportedAsAFailure() async {
+        let service = makeQueueService(
+            api: signedOutAPI(),
+            listenBrainz: configuredListenBrainzService(urlSession: makeMetadataSession(slow: ["/1/stats": 0.3])),
+            queueStore: InMemoryQueueStore(), sleepLatch: SleepLatch()
+        )
+        let status = service.listenBrainzStatsStatus
+        let page = Task { await service.refreshListenBrainzStats() }
+        try? await Task.sleep(nanoseconds: 100_000_000)
+        page.cancel()
+        await page.value
+
+        XCTAssertNil(service.listenBrainzLastError)
+        XCTAssertEqual(service.listenBrainzStatsStatus, status)
+    }
+
+    @MainActor
+    func testCancelledSubmissionStaysQueuedWithoutCountingAsAnAttempt() async {
+        let api = MockAPI()
+        api.scrobbleError = CancellationError()
+        let queueStore = InMemoryQueueStore(initialTracks: [makeTrack(duration: 180)])
+        let service = makeQueueService(
+            api: api, listenBrainz: isolatedListenBrainzService(), queueStore: queueStore, sleepLatch: SleepLatch()
+        )
+
+        await service.submitQueued()
+
+        XCTAssertEqual(service.queuedSubmissionJobs.map(\.attempts), [0])
+        XCTAssertNil(service.queuedSubmissionJobs.first?.lastError)
+        XCTAssertNil(service.lastAPIError)
+        XCTAssertEqual(service.queueSubmitFailures, 0)
+        XCTAssertTrue(service.isRetryScheduled)
+    }
+
+    @MainActor
+    func testDeletedListenAlsoLeavesTheCharts() async throws {
+        let service = makeQueueService(
+            api: signedOutAPI(), listenBrainz: configuredListenBrainzService(urlSession: makeMetadataSession()),
+            queueStore: InMemoryQueueStore(), sleepLatch: SleepLatch()
+        )
+        await service.refreshScrobbles()
+        await service.refreshListenBrainzStats()
+        XCTAssertEqual(service.listenBrainzStats?.recentListens.count, 1)
+
+        let deleted = await service.deleteListenBrainzListen(try XCTUnwrap(service.latestScrobbles.first))
+
+        XCTAssertTrue(deleted)
+        XCTAssertTrue(service.latestScrobbles.isEmpty)
+        XCTAssertEqual(service.listenBrainzStats?.recentListens.count, 0)
+        XCTAssertEqual(service.listenBrainzStats?.totalListenCount, 45_000)
+    }
+
+    private func signedOutAPI() -> MockAPI {
+        let api = MockAPI()
+        api.isAuthenticated = false
+        api.isConfigured = false
+        return api
+    }
+
+    /// Titles of the submitted listens with the token they were sent with.
+    private func submittedListens() -> [String] {
+        MockURLProtocol.requests.filter { $0.url?.path == "/1/submit-listens" }.compactMap { request in
+            let body = Self.bodyText(of: request)
+            guard body.contains(#""listen_type":"single""#) else { return nil }
+            let title = ["Tester's", "Other's"].first(where: body.contains) ?? "?"
+            return "\(request.value(forHTTPHeaderField: "Authorization") ?? "") \(title)"
+        }
+    }
+
+    private func artistMapRanges() -> [String] {
+        MockURLProtocol.requests.compactMap { request in
+            guard let url = request.url, url.path.hasSuffix("/artist-map") else { return nil }
+            return URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems?.first { $0.name == "range" }?.value
+        }
+    }
+
+    private func makeAccountSession(users: [String: String]) -> URLSession {
+        makeMockedSession { request in
+            let token = request.value(forHTTPHeaderField: "Authorization")?.replacingOccurrences(of: "Token ", with: "")
+            let user = users[token ?? ""] ?? ""
+            let response = HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!
+            return (response, Data(#"{"status":"ok","code":200,"valid":true,"user_name":"\#(user)"}"#.utf8))
+        }
+    }
+
+    /// Answers MusicBrainz and ListenBrainz with one artist and the songs One
+    /// and Two, taking longer for URLs that contain a key of `slow`.
+    private func makeMetadataSession(slow: [String: TimeInterval] = [:]) -> URLSession {
+        makeMockedSession { request in
+            let url = request.url!.absoluteString.removingPercentEncoding ?? ""
+            for (part, delay) in slow where url.contains(part) {
+                Thread.sleep(forTimeInterval: delay)
+            }
+            let title = url.contains("Two") ? "Two" : "One"
+            let path = request.url!.path
+            let body: String
+            if path == "/ws/2/recording" {
+                body = #"{"recordings":[{"id":"rec-\#(title)","title":"\#(title)","artist-credit":[{"artist":{"id":"art","name":"Artist"}}],"releases":[]}]}"#
+            } else if path == "/ws/2/artist" {
+                body = #"{"artists":[{"id":"art","name":"Artist"}]}"#
+            } else if path == "/ws/2/artist/art" {
+                body = #"{"id":"art","name":"Artist","relations":[]}"#
+            } else if path == "/ws/2/release" {
+                body = #"{"releases":[]}"#
+            } else if path == "/1/popularity/artist" {
+                body = #"[{"artist_mbid":"art","total_listen_count":5,"total_user_count":2}]"#
+            } else if path.hasSuffix("/listens") {
+                body = #"{"payload":{"listens":[{"listened_at":1700000000,"track_metadata":{"artist_name":"Artist","track_name":"Three","additional_info":{"recording_msid":"msid-3"}}}]}}"#
+            } else if path.hasSuffix("/listen-count") {
+                body = #"{"payload":{"count":45000}}"#
+            } else if path.hasSuffix("/listening-activity") {
+                body = #"{"payload":{"listening_activity":[{"from_ts":1587945600,"to_ts":1588031999,"time_range":"Monday 27 April 2020","listen_count":26}]}}"#
+            } else if path.contains("/stats/user/") {
+                body = #"{"payload":{"artists":[],"releases":[],"recordings":[],"artist_map":[]}}"#
+            } else if path.hasSuffix("/validate-token") {
+                body = #"{"code":200,"valid":true,"user_name":"tester"}"#
+            } else {
+                body = "{}"
+            }
+            let response = HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!
+            return (response, Data(body.utf8))
+        }
     }
 
     /// URLSession hands the body to a URLProtocol as a stream.
@@ -1151,23 +1546,26 @@ final class ScrobbleServiceTests: XCTestCase {
         monitor: PlayerMonitor = TestMonitor(),
         defaults: UserDefaults = InMemoryUserDefaults.make(),
         retryClock: @escaping () -> Date = { Date() },
+        playbackClock: @escaping () -> TimeInterval = { ProcessInfo.processInfo.systemUptime },
+        musicBrainzSession: URLSession? = nil,
         reachabilityMonitor: NetworkReachabilityMonitoring = TestReachabilityMonitor()
     ) -> ScrobbleService {
         // Signing in loads artwork. Without a registered handler every such
         // request fails locally instead of reaching the real service.
         let configuration = URLSessionConfiguration.ephemeral
         configuration.protocolClasses = [MockURLProtocol.self]
-        let offlineSession = URLSession(configuration: configuration)
+        let musicBrainzSession = musicBrainzSession ?? URLSession(configuration: configuration)
         return ScrobbleService(
             api: api,
             listenBrainz: listenBrainz,
-            musicBrainz: MusicBrainzService(sessionProvider: { offlineSession }),
+            musicBrainz: MusicBrainzService(urlSession: musicBrainzSession, anonymousArtworkEnabled: false),
             monitor: monitor,
             sessionStore: InMemorySessionStore(),
             queueStore: queueStore,
             defaults: defaults,
             retryJitter: { 1.0 },
             retryClock: retryClock,
+            playbackClock: playbackClock,
             sleepFunction: { _ in await sleepLatch.wait() },
             reachabilityMonitor: reachabilityMonitor
         )
