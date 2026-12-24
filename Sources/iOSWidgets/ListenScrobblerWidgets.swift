@@ -244,8 +244,19 @@ private struct WidgetPanel<Content: View>: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .containerBackground(for: .widget) {
-            Color(red: 1.0, green: 0.996, blue: 0.86)
+            WidgetPanelBackground()
         }
+    }
+}
+
+/// The text adapts to dark mode, so the background has to as well.
+private struct WidgetPanelBackground: View {
+    @Environment(\.colorScheme) private var colorScheme
+
+    var body: some View {
+        colorScheme == .dark
+            ? Color(red: 0.13, green: 0.12, blue: 0.09)
+            : Color(red: 1.0, green: 0.996, blue: 0.86)
     }
 }
 

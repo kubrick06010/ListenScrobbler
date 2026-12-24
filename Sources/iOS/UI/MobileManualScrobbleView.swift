@@ -1,5 +1,6 @@
 import ListenScrobblerCore
 import SwiftUI
+import WidgetKit
 
 struct MobileManualScrobbleView: View {
     private enum Field: Hashable {
@@ -132,6 +133,7 @@ struct MobileManualScrobbleView: View {
             durationSeconds = 0
             listenedAt = Date()
             await listeningStore.refresh()
+            WidgetCenter.shared.reloadAllTimelines()
         } catch {
             result = SubmissionResult(message: error.localizedDescription, symbol: "exclamationmark.triangle", tint: .red)
         }
