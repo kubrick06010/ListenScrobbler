@@ -220,7 +220,6 @@ final class ScrobbleService: ObservableObject {
     // Mac sleeps and ignores clock corrections. `Date` is only for `startedAt`.
     private var currentTrackStart: TimeInterval?
     /// When playback last started or resumed, used to spot duplicate notifications.
-    private var lastPlaybackStartAt: TimeInterval?
     /// The track was already playing when it was detected.
     private var wasCurrentTrackDetectedMidway = false
     private var accumulatedPlayTime: TimeInterval = 0
@@ -2604,7 +2603,9 @@ final class ScrobbleService: ObservableObject {
                 handleResumed()
                 return
             }
-            if playbackState == "Playing", isDuplicatePlaybackStart() || (position ?? 0) > 5 {
+            if playbackState == "Playing" {
+                // Music reports "Playing" right before "Paused" when the user
+                // pauses, and both players repeat it, for example after a jump.
                 return
             }
         }
@@ -2621,7 +2622,6 @@ final class ScrobbleService: ObservableObject {
         currentTrack = track
         currentTrackArtworkResolution = track.artworkResolution
         currentTrackStart = playbackClock()
-        lastPlaybackStartAt = playbackClock()
         accumulatedPlayTime = min(
             max(0, Date().timeIntervalSince(track.startedAt)),
             max(0, track.duration)
@@ -2665,7 +2665,6 @@ final class ScrobbleService: ObservableObject {
         guard playbackState == "Paused", currentTrack != nil else { return }
         playbackState = "Playing"
         currentTrackStart = playbackClock()
-        lastPlaybackStartAt = playbackClock()
         scheduleThresholdCheck()
         scheduleNowPlayingIfNeeded()
         startProgressUpdates()
@@ -2703,14 +2702,6 @@ final class ScrobbleService: ObservableObject {
 
     private var playedTime: TimeInterval {
         accumulatedPlayTime + (currentTrackStart.map { max(0, playbackClock() - $0) } ?? 0)
-    }
-
-    /// Whether a repeated "Playing" is close enough to the last start or resume
-    /// to be the same user action. Metadata lookups can delay the second one.
-    private func isDuplicatePlaybackStart() -> Bool {
-        let duplicateWindow: TimeInterval = 3
-        guard let lastPlaybackStartAt else { return false }
-        return abs(playbackClock() - lastPlaybackStartAt) <= duplicateWindow
     }
 
     private func handleStopped() {

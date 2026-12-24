@@ -195,6 +195,35 @@ final class ScrobbleServiceTests: XCTestCase {
         XCTAssertTrue(service.queuedScrobbles.isEmpty, "18s is still below the 30s threshold.")
     }
 
+    /// What Music posts, recorded on macOS: "Playing" and "Paused" for a pause,
+    /// "Paused" and "Playing" for a resume, 50 ms apart.
+    @MainActor
+    func testTheNotificationsOfAPauseInMusicDoNotRestartTheTrack() async throws {
+        let monitor = TestMonitor()
+        var uptime: TimeInterval = 1_000
+        let service = makePlaybackService(monitor: monitor, playbackClock: { uptime })
+        let original = makePlayback(duration: 590, playedFor: 146)
+        monitor.emit(.trackStarted(original))
+        await settlePlayerEvents()
+
+        for _ in 0..<2 {
+            uptime += 50
+            monitor.emit(.trackStarted(makePlayback(duration: 590, playedFor: 0)))
+            monitor.emit(.paused())
+            await settlePlayerEvents()
+            XCTAssertEqual(service.currentTrack?.id, original.id)
+            XCTAssertEqual(service.playbackState, "Paused")
+            uptime += 6
+            monitor.emit(.paused())
+            monitor.emit(.playing(makePlayback(duration: 590, playedFor: 0), position: 196))
+            await settlePlayerEvents()
+            XCTAssertEqual(service.currentTrack?.id, original.id)
+            XCTAssertEqual(service.playbackState, "Playing")
+        }
+        XCTAssertGreaterThanOrEqual(service.elapsedForCurrentTrack, 246)
+        XCTAssertEqual(service.queuedScrobbles.map(\.id), [original.id])
+    }
+
     @MainActor
     func testResumingAnAlreadyCountedLongTrackDoesNotQueueItTwice() async throws {
         // Given a 10 minute track that passed its 4 minute threshold before being paused.
@@ -2446,7 +2475,10 @@ final class ScrobbleServiceTests: XCTestCase {
 
     /// A playback session whose retries never fire, so queued listens stay visible.
     @MainActor
-    private func makePlaybackService(monitor: TestMonitor) -> ScrobbleService {
+    private func makePlaybackService(
+        monitor: TestMonitor,
+        playbackClock: @escaping () -> TimeInterval = { ProcessInfo.processInfo.systemUptime }
+    ) -> ScrobbleService {
         let sleepLatch = SleepLatch()
         return ScrobbleService(
             api: MockAPI(),
@@ -2455,6 +2487,7 @@ final class ScrobbleServiceTests: XCTestCase {
             sessionStore: InMemorySessionStore(),
             queueStore: InMemoryQueueStore(),
             defaults: InMemoryUserDefaults.make(),
+            playbackClock: playbackClock,
             sleepFunction: { _ in await sleepLatch.wait() }
         )
     }
