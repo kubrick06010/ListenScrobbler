@@ -1161,6 +1161,15 @@ final class ListenBrainzService {
         )
     }
 
+    /// The version of the app that is running. This file is also compiled into
+    /// the iOS framework, whose own version is unrelated to the app's, so the
+    /// value comes from the main bundle.
+    static func submissionClientVersion(
+        infoDictionary: [String: Any]? = Bundle.main.infoDictionary
+    ) -> String {
+        (infoDictionary?["CFBundleShortVersionString"] as? String)?.nilIfBlank ?? "unknown"
+    }
+
     private func submit(
         listenType: String,
         track: Track,
@@ -1179,7 +1188,7 @@ final class ListenBrainzService {
                         additionalInfo: ListenBrainzAdditionalInfo(
                             mediaPlayer: track.sourceApp,
                             submissionClient: "ListenScrobbler",
-                            submissionClientVersion: "1.1.0",
+                            submissionClientVersion: Self.submissionClientVersion(),
                             sourceMetadata: track.sourceMetadata
                         )
                     )

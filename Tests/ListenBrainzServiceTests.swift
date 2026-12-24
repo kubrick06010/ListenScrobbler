@@ -79,6 +79,19 @@ final class ListenBrainzServiceTests: XCTestCase {
         }
     }
 
+    func testSubmissionClientVersionComesFromTheAppBundle() {
+        XCTAssertEqual(
+            ListenBrainzService.submissionClientVersion(infoDictionary: ["CFBundleShortVersionString": "9.8.7"]),
+            "9.8.7"
+        )
+        XCTAssertEqual(ListenBrainzService.submissionClientVersion(infoDictionary: nil), "unknown")
+        XCTAssertEqual(
+            ListenBrainzService.submissionClientVersion(),
+            Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String,
+            "Listens must carry the version of the app that sends them."
+        )
+    }
+
     func testFileTokenStorePersistsWithoutKeychain() throws {
         let tempRoot = FileManager.default.temporaryDirectory
             .appendingPathComponent("ListenScrobblerTokenStoreTests-\(UUID().uuidString)", isDirectory: true)
@@ -893,7 +906,12 @@ final class ListenBrainzServiceTests: XCTestCase {
         XCTAssertEqual(additional["duration_played"] as? Int, durationPlayed, file: file, line: line)
         XCTAssertEqual(additional["original_submission_client"] as? String, originalSubmissionClient, file: file, line: line)
         XCTAssertEqual(additional["submission_client"] as? String, "ListenScrobbler", file: file, line: line)
-        XCTAssertEqual(additional["submission_client_version"] as? String, "1.1.0", file: file, line: line)
+        XCTAssertEqual(
+            additional["submission_client_version"] as? String,
+            ListenBrainzService.submissionClientVersion(),
+            file: file,
+            line: line
+        )
     }
 
     private func fixtureData(named name: String) throws -> Data {
