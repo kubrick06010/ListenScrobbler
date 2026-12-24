@@ -18,12 +18,13 @@ final class CompatibilitySessionStore: CompatibilityAccountsStoring {
     private let fileManager: FileManager
     private let storageFileURL: URL
 
-    init(fileManager: FileManager = .default) {
+    init(fileManager: FileManager = .default, appSupportRoot: URL? = nil) {
         self.fileManager = fileManager
-        let appSupport = fileManager.urls(for: .applicationSupportDirectory, in: .userDomainMask).first!
+        let appSupport = appSupportRoot ?? fileManager.urls(for: .applicationSupportDirectory, in: .userDomainMask).first!
         let dir = appSupport.appendingPathComponent("ListenScrobbler", isDirectory: true)
         try? fileManager.createDirectory(at: dir, withIntermediateDirectories: true)
         self.storageFileURL = dir.appendingPathComponent("accounts.json")
+        OwnerOnlyFile.restrict(storageFileURL, fileManager: fileManager)
     }
 
     func save(_ session: CompatibilitySession) {
@@ -90,6 +91,6 @@ final class CompatibilitySessionStore: CompatibilityAccountsStoring {
 
     private func persist(_ storage: CompatibilityStoredAccounts) {
         guard let data = try? JSONEncoder().encode(storage) else { return }
-        try? data.write(to: storageFileURL, options: .atomic)
+        try? OwnerOnlyFile.write(data, to: storageFileURL)
     }
 }

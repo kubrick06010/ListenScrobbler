@@ -10,7 +10,8 @@ final class ScrobbleServiceTests: XCTestCase {
             listenBrainz: isolatedListenBrainzService(),
             monitor: monitor,
             sessionStore: InMemorySessionStore(),
-            queueStore: InMemoryQueueStore()
+            queueStore: InMemoryQueueStore(),
+            defaults: InMemoryUserDefaults.make()
         )
         let track = Track(
             title: "Already Playing",
@@ -38,7 +39,8 @@ final class ScrobbleServiceTests: XCTestCase {
             listenBrainz: isolatedListenBrainzService(),
             monitor: monitor,
             sessionStore: InMemorySessionStore(),
-            queueStore: InMemoryQueueStore()
+            queueStore: InMemoryQueueStore(),
+            defaults: InMemoryUserDefaults.make()
         )
 
         monitor.emit(.trackStarted(makeTrack(duration: 180)))
@@ -58,7 +60,8 @@ final class ScrobbleServiceTests: XCTestCase {
             listenBrainz: isolatedListenBrainzService(),
             monitor: monitor,
             sessionStore: InMemorySessionStore(),
-            queueStore: InMemoryQueueStore()
+            queueStore: InMemoryQueueStore(),
+            defaults: InMemoryUserDefaults.make()
         )
 
         monitor.emit(.trackStarted(makeTrack(duration: 10)))
@@ -77,7 +80,8 @@ final class ScrobbleServiceTests: XCTestCase {
             listenBrainz: isolatedListenBrainzService(),
             monitor: monitor,
             sessionStore: InMemorySessionStore(),
-            queueStore: InMemoryQueueStore()
+            queueStore: InMemoryQueueStore(),
+            defaults: InMemoryUserDefaults.make()
         )
 
         monitor.emit(.trackStarted(makeTrack(duration: 180)))
@@ -100,6 +104,7 @@ final class ScrobbleServiceTests: XCTestCase {
             monitor: monitor,
             sessionStore: InMemorySessionStore(),
             queueStore: InMemoryQueueStore(),
+            defaults: InMemoryUserDefaults.make(),
             retryJitter: { 1.0 },
             sleepFunction: { _ in await sleepLatch.wait() }
         )
@@ -311,19 +316,20 @@ final class ScrobbleServiceTests: XCTestCase {
             monitor: monitor,
             sessionStore: InMemorySessionStore(),
             queueStore: queueStore,
+            defaults: InMemoryUserDefaults.make(),
             retryJitter: { 1.0 },
             sleepFunction: { _ in await sleepLatch.wait() }
         )
 
         XCTAssertTrue(service.isRetryScheduled)
-        XCTAssertEqual(service.retryDelaySeconds, 4)
+        XCTAssertEqual(service.retryDelaySeconds, 2, "Scheduling a first attempt is not a failure.")
 
         await service.submitQueued()
 
         XCTAssertEqual(api.scrobbleAttempts, 1)
         XCTAssertEqual(service.queuedScrobbles.count, 1)
         XCTAssertTrue(service.isRetryScheduled)
-        XCTAssertEqual(service.retryDelaySeconds, 8)
+        XCTAssertEqual(service.retryDelaySeconds, 4)
         XCTAssertNotNil(service.lastAPIError)
         XCTAssertNotNil(service.lastRecoveryHint)
     }
@@ -347,7 +353,8 @@ final class ScrobbleServiceTests: XCTestCase {
             listenBrainz: listenBrainz,
             monitor: monitor,
             sessionStore: InMemorySessionStore(),
-            queueStore: InMemoryQueueStore()
+            queueStore: InMemoryQueueStore(),
+            defaults: InMemoryUserDefaults.make()
         )
 
         monitor.emit(.trackStarted(makeTrack(duration: 180)))
@@ -374,6 +381,7 @@ final class ScrobbleServiceTests: XCTestCase {
             monitor: TestMonitor(),
             sessionStore: InMemorySessionStore(),
             queueStore: InMemoryQueueStore(initialTracks: [makeTrack(duration: 180)]),
+            defaults: InMemoryUserDefaults.make(),
             retryJitter: { 1.0 },
             sleepFunction: { _ in await sleepLatch.wait() },
             reachabilityMonitor: reachability
@@ -406,6 +414,7 @@ final class ScrobbleServiceTests: XCTestCase {
             monitor: TestMonitor(),
             sessionStore: InMemorySessionStore(),
             queueStore: InMemoryQueueStore(),
+            defaults: InMemoryUserDefaults.make(),
             reachabilityMonitor: reachability
         )
 
@@ -427,6 +436,7 @@ final class ScrobbleServiceTests: XCTestCase {
             monitor: TestMonitor(),
             sessionStore: InMemorySessionStore(),
             queueStore: InMemoryQueueStore(initialTracks: [makeTrack(duration: 180)]),
+            defaults: InMemoryUserDefaults.make(),
             retryJitter: { 1.0 },
             sleepFunction: { _ in await sleepLatch.wait() },
             reachabilityMonitor: reachability
@@ -454,6 +464,7 @@ final class ScrobbleServiceTests: XCTestCase {
             monitor: TestMonitor(),
             sessionStore: InMemorySessionStore(),
             queueStore: InMemoryQueueStore(initialTracks: [makeTrack(duration: 180)]),
+            defaults: InMemoryUserDefaults.make(),
             retryJitter: { 1.0 },
             sleepFunction: { _ in await sleepLatch.wait() },
             reachabilityMonitor: TestReachabilityMonitor(),
@@ -479,6 +490,7 @@ final class ScrobbleServiceTests: XCTestCase {
             monitor: TestMonitor(),
             sessionStore: InMemorySessionStore(),
             queueStore: InMemoryQueueStore(initialTracks: [makeTrack(duration: 180)]),
+            defaults: InMemoryUserDefaults.make(),
             retryJitter: { 1.0 },
             sleepFunction: { _ in await sleepLatch.wait() },
             reachabilityMonitor: TestReachabilityMonitor()
@@ -512,6 +524,7 @@ final class ScrobbleServiceTests: XCTestCase {
             monitor: monitor,
             sessionStore: InMemorySessionStore(),
             queueStore: queueStore,
+            defaults: InMemoryUserDefaults.make(),
             retryJitter: { 1.0 },
             sleepFunction: { _ in await sleepLatch.wait() },
             reachabilityMonitor: TestReachabilityMonitor()
@@ -702,18 +715,17 @@ final class ScrobbleServiceTests: XCTestCase {
         let service = makeQueueService(
             api: api,
             listenBrainz: configuredListenBrainzService(
-                urlSession: makeListenBrainzSession(statusCode: 503, body: #"{"code":503,"error":"Unavailable"}"#)
+                urlSession: makeListenBrainzSession(statusCode: 503, body: "")
             ),
             queueStore: queueStore,
             sleepLatch: SleepLatch()
         )
-        XCTAssertEqual(service.retryDelaySeconds, 4)
-
         await service.submitQueued()
 
         XCTAssertEqual(service.queuedSubmissionJobs.first?.attempts, 1)
+        XCTAssertFalse(service.queuedSubmissionJobs.first?.isRejected ?? true)
         XCTAssertTrue(service.isRetryScheduled)
-        XCTAssertEqual(service.retryDelaySeconds, 8)
+        XCTAssertEqual(service.retryDelaySeconds, 4)
         XCTAssertTrue(service.listenBrainzAuthenticated, "An outage says nothing about the token.")
     }
 
@@ -744,12 +756,402 @@ final class ScrobbleServiceTests: XCTestCase {
         XCTAssertFalse(service.isRetryScheduled)
     }
 
+    // MARK: - Submissions switch
+
+    @MainActor
+    func testSubmissionsSwitchSurvivesARelaunch() async {
+        // Given someone who never touched the switch, with a listen waiting.
+        let defaults = InMemoryUserDefaults.make()
+        let queueStore = InMemoryQueueStore(initialTracks: [makeTrack(duration: 180)])
+        let api = MockAPI()
+        let launch = {
+            self.makeQueueService(
+                api: api, listenBrainz: self.isolatedListenBrainzService(), queueStore: queueStore,
+                sleepLatch: SleepLatch(), defaults: defaults
+            )
+        }
+        let first = launch()
+        XCTAssertTrue(first.scrobblingEnabled)
+        XCTAssertTrue(first.isRetryScheduled)
+
+        // When they switch submissions off and relaunch.
+        first.toggleScrobbling()
+        let second = launch()
+        await second.submitQueued()
+
+        // Then nothing is sent until they switch it on again.
+        XCTAssertFalse(second.scrobblingEnabled)
+        XCTAssertFalse(second.isRetryScheduled)
+        XCTAssertEqual(api.scrobbleAttempts, 0)
+        second.toggleScrobbling()
+        XCTAssertTrue(launch().scrobblingEnabled)
+    }
+
+    @MainActor
+    func testSwitchingSubmissionsOffStopsARunningPass() async {
+        let api = MockAPI()
+        let gate = SleepLatch()
+        api.scrobbleGate = gate
+        let queueStore = InMemoryQueueStore(initialTracks: ["One", "Two", "Three"].map { makeTrack(title: $0, duration: 180) })
+        let service = makeQueueService(
+            api: api, listenBrainz: isolatedListenBrainzService(), queueStore: queueStore, sleepLatch: SleepLatch()
+        )
+        let pass = Task { await service.submitQueued() }
+        await waitUntil { api.scrobbleAttempts == 1 }
+
+        service.toggleScrobbling()
+        await gate.release(3)
+        await pass.value
+
+        XCTAssertEqual(api.scrobbledTracks.map(\.title), ["One"])
+        XCTAssertEqual(queueStore.loadJobs().map(\.track.title), ["Two", "Three"])
+    }
+
+    @MainActor
+    func testListenRemovedDuringAPassIsNotSubmitted() async throws {
+        let api = MockAPI()
+        let gate = SleepLatch()
+        api.scrobbleGate = gate
+        let queueStore = InMemoryQueueStore(initialTracks: ["One", "Two", "Three"].map { makeTrack(title: $0, duration: 180) })
+        let service = makeQueueService(
+            api: api, listenBrainz: isolatedListenBrainzService(), queueStore: queueStore, sleepLatch: SleepLatch()
+        )
+        let removedID = try XCTUnwrap(service.queuedSubmissionJobs.first { $0.track.title == "Two" }?.id)
+        let pass = Task { await service.submitQueued() }
+        await waitUntil { api.scrobbleAttempts == 1 }
+
+        service.removeJob(id: removedID)
+        await gate.release(3)
+        await pass.value
+
+        XCTAssertEqual(api.scrobbledTracks.map(\.title), ["One", "Three"])
+        XCTAssertTrue(service.queuedSubmissionJobs.isEmpty)
+    }
+
+    // MARK: - Retry schedule
+
+    @MainActor
+    func testFailureOfOneListenDoesNotDelayNewOnes() async {
+        // Given a listen that failed many times for a reason of its own.
+        var now = Date()
+        let rejects = "Broken"
+        let session = makeMockedSession { request in
+            let fails = Self.bodyText(of: request).contains(rejects)
+            let response = HTTPURLResponse(
+                url: request.url!, statusCode: fails ? 500 : 200, httpVersion: nil, headerFields: nil
+            )!
+            // An explained error, which ListenBrainzError passes on without its status.
+            return (response, Data((fails ? #"{"error":"Cannot process"}"# : #"{"status":"ok"}"#).utf8))
+        }
+        let queueStore = InMemoryQueueStore()
+        queueStore.saveJobs([
+            ScrobbleSubmissionJob(backend: .listenBrainz, track: makeTrack(title: rejects, duration: 180), attempts: 20)
+        ])
+        let api = MockAPI()
+        api.isAuthenticated = false
+        let monitor = TestMonitor()
+        let service = makeQueueService(
+            api: api, listenBrainz: configuredListenBrainzService(urlSession: session), queueStore: queueStore,
+            sleepLatch: SleepLatch(), monitor: monitor, retryClock: { now }
+        )
+        await service.submitQueued()
+        XCTAssertEqual(service.nextRetryAt, now.addingTimeInterval(7200))
+        XCTAssertEqual(service.retryDelaySeconds, 2)
+
+        // When another track is counted.
+        monitor.emit(.trackStarted(makeTrack(title: "New", duration: 180)))
+        await settlePlayerEvents()
+        service.queueCurrentTrack()
+
+        // Then it goes out within seconds, and the old one keeps its own schedule.
+        XCTAssertEqual(service.nextRetryAt, now.addingTimeInterval(2))
+        now.addTimeInterval(2)
+        await service.submitQueued()
+        XCTAssertEqual(service.queuedSubmissionJobs.map(\.track.title), [rejects])
+        XCTAssertEqual(service.queuedSubmissionJobs.first?.attempts, 21, "The old listen must not be sent along.")
+        XCTAssertEqual(service.nextRetryAt, now.addingTimeInterval(7198))
+    }
+
+    @MainActor
+    func testOutagePausesTheWholeQueueAndRecoversAtOnce() async {
+        var now = Date()
+        var statusCode = 503
+        let session = makeMockedSession { request in
+            let response = HTTPURLResponse(url: request.url!, statusCode: statusCode, httpVersion: nil, headerFields: nil)!
+            return (response, Data(statusCode == 200 ? #"{"status":"ok"}"#.utf8 : "".utf8))
+        }
+        let queueStore = InMemoryQueueStore()
+        queueStore.saveJobs(["One", "Two", "Three"].map {
+            ScrobbleSubmissionJob(backend: .listenBrainz, track: makeTrack(title: $0, duration: 180))
+        })
+        let api = MockAPI()
+        api.isAuthenticated = false
+        let service = makeQueueService(
+            api: api, listenBrainz: configuredListenBrainzService(urlSession: session), queueStore: queueStore,
+            sleepLatch: SleepLatch(), retryClock: { now }
+        )
+
+        // When ListenBrainz is down.
+        await service.submitQueued()
+
+        // Then one listen is enough to find out.
+        XCTAssertEqual(service.queuedSubmissionJobs.map(\.attempts), [1, 0, 0])
+        XCTAssertEqual(service.nextRetryAt, now.addingTimeInterval(2))
+        await service.submitQueued()
+        XCTAssertEqual(service.queuedSubmissionJobs.map(\.attempts), [1, 0, 0], "A pause must be respected.")
+
+        // When it works again.
+        statusCode = 200
+        now.addTimeInterval(2)
+        await service.submitQueued()
+        now.addTimeInterval(2)
+        await service.submitQueued()
+        XCTAssertTrue(service.queuedSubmissionJobs.isEmpty)
+        XCTAssertEqual(service.retryDelaySeconds, 2)
+    }
+
+    @MainActor
+    func testRetryAfterIsHonouredEvenWhenTheConnectionReturns() async {
+        var now = Date()
+        var limited = true
+        let session = makeMockedSession { request in
+            let response = HTTPURLResponse(
+                url: request.url!, statusCode: limited ? 429 : 200, httpVersion: nil,
+                headerFields: limited ? ["Retry-After": "600"] : nil
+            )!
+            return (response, Data(#"{"status":"ok"}"#.utf8))
+        }
+        let queueStore = InMemoryQueueStore()
+        queueStore.saveJobs([ScrobbleSubmissionJob(backend: .listenBrainz, track: makeTrack(duration: 180))])
+        let api = MockAPI()
+        api.isAuthenticated = false
+        let reachability = TestReachabilityMonitor()
+        let service = makeQueueService(
+            api: api,
+            listenBrainz: configuredListenBrainzService(sessionProvider: { session }, sleep: { _ in }),
+            queueStore: queueStore, sleepLatch: SleepLatch(), retryClock: { now }, reachabilityMonitor: reachability
+        )
+        await service.submitQueued()
+        XCTAssertEqual(service.nextRetryAt, now.addingTimeInterval(600))
+        let requests = listenBrainzSubmissionCount
+
+        reachability.simulateConnectivityRestored()
+        await settlePlayerEvents()
+        XCTAssertEqual(listenBrainzSubmissionCount, requests)
+        XCTAssertEqual(service.nextRetryAt, now.addingTimeInterval(600))
+
+        limited = false
+        now.addTimeInterval(600)
+        await service.submitQueued()
+        XCTAssertTrue(service.queuedSubmissionJobs.isEmpty)
+    }
+
+    @MainActor
+    func testRejectedListenStaysVisibleAndIsOnlyRetriedByHand() async throws {
+        // Given a listen ListenBrainz refuses for good, ahead of a valid one.
+        var refuses = true
+        let session = makeMockedSession { request in
+            let fails = refuses && Self.bodyText(of: request).contains("Refused")
+            let response = HTTPURLResponse(
+                url: request.url!, statusCode: fails ? 400 : 200, httpVersion: nil, headerFields: nil
+            )!
+            return (response, Data(fails ? "".utf8 : #"{"status":"ok"}"#.utf8))
+        }
+        let queueStore = InMemoryQueueStore()
+        queueStore.saveJobs(["Refused", "Valid"].map {
+            ScrobbleSubmissionJob(backend: .listenBrainz, track: makeTrack(title: $0, duration: 180))
+        })
+        let api = MockAPI()
+        api.isAuthenticated = false
+        let reachability = TestReachabilityMonitor()
+        let listenBrainz = configuredListenBrainzService(urlSession: session)
+        let service = makeQueueService(
+            api: api, listenBrainz: listenBrainz, queueStore: queueStore,
+            sleepLatch: SleepLatch(), reachabilityMonitor: reachability
+        )
+
+        // When the queue is submitted.
+        await service.submitQueued()
+
+        // Then the valid one is sent and the other is kept with the reason.
+        let rejected = try XCTUnwrap(service.queuedSubmissionJobs.first)
+        XCTAssertEqual(service.queuedSubmissionJobs.map(\.track.title), ["Refused"])
+        XCTAssertTrue(rejected.isRejected)
+        XCTAssertEqual(rejected.lastError, "ListenBrainz returned HTTP 400.")
+        XCTAssertEqual(queueStore.loadJobs(), [rejected])
+        XCTAssertFalse(service.isRetryScheduled)
+
+        // When automatic retries happen, or the app is relaunched.
+        reachability.simulateConnectivityRestored()
+        await settlePlayerEvents()
+        let relaunched = makeQueueService(
+            api: api, listenBrainz: listenBrainz, queueStore: queueStore, sleepLatch: SleepLatch()
+        )
+        await relaunched.submitQueued()
+        XCTAssertFalse(relaunched.isRetryScheduled)
+        XCTAssertEqual(listenBrainzSubmissionCount, 2)
+
+        // When the user retries it.
+        refuses = false
+        await service.retryJob(id: rejected.id)
+        XCTAssertTrue(service.queuedSubmissionJobs.isEmpty)
+        XCTAssertEqual(listenBrainzSubmissionCount, 3)
+    }
+
+    @MainActor
+    func testRejectedCompatibilityListenIsNotDropped() async {
+        let api = MockAPI()
+        api.scrobbleError = CompatibilityAPIError.api(code: 6, message: "Invalid parameters")
+        let queueStore = InMemoryQueueStore(initialTracks: [makeTrack(duration: 180)])
+        let service = makeQueueService(
+            api: api, listenBrainz: isolatedListenBrainzService(), queueStore: queueStore, sleepLatch: SleepLatch()
+        )
+
+        await service.submitQueued()
+
+        XCTAssertEqual(queueStore.loadJobs().map(\.isRejected), [true])
+        XCTAssertFalse(service.isRetryScheduled)
+    }
+
+    // MARK: - Compatibility jobs
+
+    @MainActor
+    func testPreviewClientNeitherCreatesNorSwallowsCompatibilityJobs() async {
+        // Given an app without compatibility credentials, where any sign-in
+        // "succeeds", and an old listen waiting.
+        let queueStore = InMemoryQueueStore(initialTracks: [makeTrack(title: "Old", duration: 180)])
+        let sessionStore = InMemorySessionStore()
+        sessionStore.save(CompatibilitySession(name: "tester", key: "stub-session"))
+        let monitor = TestMonitor()
+        let sleepLatch = SleepLatch()
+        let service = ScrobbleService(
+            api: CompatibilityAPIStub(),
+            listenBrainz: configuredListenBrainzService(urlSession: makeListenBrainzSession(statusCode: 200)),
+            musicBrainz: MusicBrainzService(urlSession: makeListenBrainzSession(statusCode: 500), anonymousArtworkEnabled: false),
+            monitor: monitor,
+            sessionStore: sessionStore,
+            queueStore: queueStore,
+            defaults: InMemoryUserDefaults.make(),
+            sleepFunction: { _ in await sleepLatch.wait() },
+            reachabilityMonitor: TestReachabilityMonitor()
+        )
+        XCTAssertTrue(service.isAuthenticated)
+
+        await service.submitQueued()
+        monitor.emit(.trackStarted(makeTrack(title: "New", duration: 180)))
+        await settlePlayerEvents()
+        service.queueCurrentTrack()
+
+        XCTAssertEqual(service.queuedSubmissionJobs.map(\.track.title), ["Old", "New"])
+        XCTAssertEqual(service.queuedSubmissionJobs.map(\.backend), [.compatibility, .listenBrainz])
+        XCTAssertNil(service.lastSubmittedAt)
+    }
+
+    @MainActor
+    func testWaitingCompatibilityListenCanBeSentToListenBrainzOnRequest() async throws {
+        let api = MockAPI()
+        api.isAuthenticated = false
+        let queueStore = InMemoryQueueStore(initialTracks: [makeTrack(title: "Old", duration: 180)])
+        let service = makeQueueService(
+            api: api,
+            listenBrainz: configuredListenBrainzService(urlSession: makeListenBrainzSession(statusCode: 200)),
+            queueStore: queueStore,
+            sleepLatch: SleepLatch()
+        )
+        let job = try XCTUnwrap(service.queuedSubmissionJobs.first)
+        XCTAssertTrue(service.isWaitingForCompatibilityService(job))
+
+        service.sendJobToListenBrainz(id: job.id)
+        XCTAssertEqual(queueStore.loadJobs().map(\.backend), [.listenBrainz])
+        XCTAssertEqual(queueStore.loadJobs().map(\.track), [job.track])
+        XCTAssertTrue(service.isRetryScheduled)
+        await service.submitQueued()
+
+        XCTAssertEqual(listenBrainzSubmissionCount, 1)
+        XCTAssertTrue(service.queuedSubmissionJobs.isEmpty)
+    }
+
+    // MARK: - Duplicates
+
+    @MainActor
+    func testRestartingTheAppDuringATrackDoesNotCountItAgain() async throws {
+        // Given a track counted by one launch and a restart while it plays. The
+        // player reports whole seconds, so the detected start is a bit off.
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("ListenScrobblerRestart-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        func launchAndDetect(playedFor seconds: TimeInterval) async -> [ScrobbleSubmissionJob] {
+            let monitor = TestMonitor()
+            let api = MockAPI()
+            api.isAuthenticated = false
+            let service = makeQueueService(
+                api: api,
+                listenBrainz: configuredListenBrainzService(urlSession: makeListenBrainzSession(statusCode: 200)),
+                queueStore: ScrobbleQueueStore(appSupportRoot: root),
+                sleepLatch: SleepLatch(),
+                monitor: monitor
+            )
+            monitor.emit(.trackStarted(makePlayback(duration: 180, playedFor: seconds)))
+            await settlePlayerEvents()
+            let jobs = service.queuedSubmissionJobs
+            await service.submitQueued()
+            return jobs
+        }
+        let first = await launchAndDetect(playedFor: 100)
+        XCTAssertEqual(first.count, 1)
+
+        let second = await launchAndDetect(playedFor: 101)
+        XCTAssertTrue(second.isEmpty, "The same playback must not be counted twice.")
+
+        // Then playing the track again later still counts.
+        let replay = await launchAndDetect(playedFor: 0)
+        XCTAssertTrue(replay.isEmpty)
+        let store = ScrobbleQueueStore(appSupportRoot: root)
+        XCTAssertTrue(store.claimListen(makePlayback(duration: 180, playedFor: 0), minimumSpacing: 90))
+    }
+
+    @MainActor
+    func testNotificationsOneSecondApartCountOnce() async throws {
+        let monitor = TestMonitor()
+        let service = makePlaybackService(monitor: monitor)
+        monitor.emit(try playingNotification(sourceApp: "Apple Music"))
+        await settlePlayerEvents()
+        let original = service.currentTrack
+        try await Task.sleep(nanoseconds: 1_100_000_000)
+
+        monitor.emit(try playingNotification(sourceApp: "iTunes"))
+        await settlePlayerEvents()
+        service.queueCurrentTrack()
+
+        XCTAssertEqual(service.currentTrack, original)
+        XCTAssertEqual(service.queuedScrobbles.count, 1)
+    }
+
+    /// URLSession hands the body to a URLProtocol as a stream.
+    private static func bodyText(of request: URLRequest) -> String {
+        guard let stream = request.httpBodyStream else {
+            return String(decoding: request.httpBody ?? Data(), as: UTF8.self)
+        }
+        stream.open()
+        defer { stream.close() }
+        var data = Data()
+        var buffer = [UInt8](repeating: 0, count: 4096)
+        while case let count = stream.read(&buffer, maxLength: buffer.count), count > 0 {
+            data.append(buffer, count: count)
+        }
+        return String(decoding: data, as: UTF8.self)
+    }
+
     @MainActor
     private func makeQueueService(
         api: MockAPI,
         listenBrainz: ListenBrainzService,
-        queueStore: InMemoryQueueStore,
-        sleepLatch: SleepLatch
+        queueStore: ScrobbleQueueStoring,
+        sleepLatch: SleepLatch,
+        monitor: PlayerMonitor = TestMonitor(),
+        defaults: UserDefaults = InMemoryUserDefaults.make(),
+        retryClock: @escaping () -> Date = { Date() },
+        reachabilityMonitor: NetworkReachabilityMonitoring = TestReachabilityMonitor()
     ) -> ScrobbleService {
         // Signing in loads artwork. Without a registered handler every such
         // request fails locally instead of reaching the real service.
@@ -760,12 +1162,14 @@ final class ScrobbleServiceTests: XCTestCase {
             api: api,
             listenBrainz: listenBrainz,
             musicBrainz: MusicBrainzService(sessionProvider: { offlineSession }),
-            monitor: TestMonitor(),
+            monitor: monitor,
             sessionStore: InMemorySessionStore(),
             queueStore: queueStore,
+            defaults: defaults,
             retryJitter: { 1.0 },
+            retryClock: retryClock,
             sleepFunction: { _ in await sleepLatch.wait() },
-            reachabilityMonitor: TestReachabilityMonitor()
+            reachabilityMonitor: reachabilityMonitor
         )
     }
 
@@ -887,7 +1291,8 @@ final class ScrobbleServiceTests: XCTestCase {
             musicBrainz: musicBrainz,
             monitor: monitor,
             sessionStore: InMemorySessionStore(),
-            queueStore: InMemoryQueueStore()
+            queueStore: InMemoryQueueStore(),
+            defaults: InMemoryUserDefaults.make()
         )
 
         monitor.emit(.trackStarted(makeTrack(duration: 180)))
@@ -948,7 +1353,8 @@ final class ScrobbleServiceTests: XCTestCase {
             musicBrainz: musicBrainz,
             monitor: TestMonitor(),
             sessionStore: InMemorySessionStore(),
-            queueStore: InMemoryQueueStore()
+            queueStore: InMemoryQueueStore(),
+            defaults: InMemoryUserDefaults.make()
         )
         let scrobble = CompatibilityRecentScrobble(
             id: "shared-artwork",
@@ -984,7 +1390,8 @@ final class ScrobbleServiceTests: XCTestCase {
             listenBrainz: isolatedListenBrainzService(),
             monitor: monitor,
             sessionStore: InMemorySessionStore(),
-            queueStore: InMemoryQueueStore()
+            queueStore: InMemoryQueueStore(),
+            defaults: InMemoryUserDefaults.make()
         )
         let track = makeTrack(duration: 180)
         monitor.emit(.trackStarted(track))
@@ -1050,7 +1457,8 @@ final class ScrobbleServiceTests: XCTestCase {
             musicBrainz: MusicBrainzService(urlSession: session, anonymousArtworkEnabled: false),
             monitor: monitor,
             sessionStore: InMemorySessionStore(),
-            queueStore: queueStore
+            queueStore: queueStore,
+            defaults: InMemoryUserDefaults.make()
         )
         monitor.emit(.trackStarted(makeTrack(duration: 180)))
         await Task.yield()
@@ -1092,7 +1500,8 @@ final class ScrobbleServiceTests: XCTestCase {
             listenBrainz: listenBrainz,
             monitor: monitor,
             sessionStore: InMemorySessionStore(),
-            queueStore: InMemoryQueueStore()
+            queueStore: InMemoryQueueStore(),
+            defaults: InMemoryUserDefaults.make()
         )
 
         await service.refreshScrobbles()
@@ -1141,7 +1550,8 @@ final class ScrobbleServiceTests: XCTestCase {
             listenBrainz: listenBrainz,
             monitor: monitor,
             sessionStore: InMemorySessionStore(),
-            queueStore: InMemoryQueueStore()
+            queueStore: InMemoryQueueStore(),
+            defaults: InMemoryUserDefaults.make()
         )
 
         await service.refreshScrobbles()
@@ -1195,7 +1605,8 @@ final class ScrobbleServiceTests: XCTestCase {
             listenBrainz: listenBrainz,
             monitor: monitor,
             sessionStore: InMemorySessionStore(),
-            queueStore: InMemoryQueueStore()
+            queueStore: InMemoryQueueStore(),
+            defaults: InMemoryUserDefaults.make()
         )
 
         // When the user pins a different recording from ListenScrobbler.
@@ -1250,7 +1661,8 @@ final class ScrobbleServiceTests: XCTestCase {
             listenBrainz: listenBrainz,
             monitor: monitor,
             sessionStore: InMemorySessionStore(),
-            queueStore: InMemoryQueueStore()
+            queueStore: InMemoryQueueStore(),
+            defaults: InMemoryUserDefaults.make()
         )
 
         await service.refreshListenBrainzPins()
@@ -1308,7 +1720,8 @@ final class ScrobbleServiceTests: XCTestCase {
             musicBrainz: musicBrainz,
             monitor: monitor,
             sessionStore: InMemorySessionStore(),
-            queueStore: InMemoryQueueStore()
+            queueStore: InMemoryQueueStore(),
+            defaults: InMemoryUserDefaults.make()
         )
 
         // When the user presses Pin on that track.
@@ -1372,7 +1785,8 @@ final class ScrobbleServiceTests: XCTestCase {
             musicBrainz: musicBrainz,
             monitor: monitor,
             sessionStore: InMemorySessionStore(),
-            queueStore: InMemoryQueueStore()
+            queueStore: InMemoryQueueStore(),
+            defaults: InMemoryUserDefaults.make()
         )
 
         monitor.emit(.trackStarted(makeTrack(title: "Sketch for Summer", artist: "The Durutti Column", duration: 180)))
@@ -1394,7 +1808,8 @@ final class ScrobbleServiceTests: XCTestCase {
             listenBrainz: configuredListenBrainzService(urlSession: .shared),
             monitor: TestMonitor(),
             sessionStore: InMemorySessionStore(),
-            queueStore: InMemoryQueueStore()
+            queueStore: InMemoryQueueStore(),
+            defaults: InMemoryUserDefaults.make()
         )
 
         XCTAssertEqual(service.accountFooterText, "tester (ListenBrainz)")
@@ -1421,7 +1836,8 @@ final class ScrobbleServiceTests: XCTestCase {
             listenBrainz: isolatedListenBrainzService(),
             monitor: monitor,
             sessionStore: sessionStore,
-            queueStore: InMemoryQueueStore()
+            queueStore: InMemoryQueueStore(),
+            defaults: InMemoryUserDefaults.make()
         )
 
         await Task.yield()
@@ -1455,6 +1871,7 @@ final class ScrobbleServiceTests: XCTestCase {
             monitor: monitor,
             sessionStore: InMemorySessionStore(),
             queueStore: InMemoryQueueStore(),
+            defaults: InMemoryUserDefaults.make(),
             sleepFunction: { _ in await sleepLatch.wait() }
         )
     }
@@ -1532,7 +1949,8 @@ final class ScrobbleServiceTests: XCTestCase {
     }
 
     private func configuredListenBrainzService(
-        sessionProvider: @escaping @Sendable () -> URLSession
+        sessionProvider: @escaping @Sendable () -> URLSession,
+        sleep: @escaping @Sendable (UInt64) async -> Void = { try? await Task.sleep(nanoseconds: $0) }
     ) -> ListenBrainzService {
         let defaults = InMemoryUserDefaults.make()
         let tokenStore = InMemoryListenBrainzTokenStore()
@@ -1547,7 +1965,7 @@ final class ScrobbleServiceTests: XCTestCase {
             )
         )
         try? settingsStore.saveToken("test-token")
-        return ListenBrainzService(settingsStore: settingsStore, sessionProvider: sessionProvider)
+        return ListenBrainzService(settingsStore: settingsStore, sessionProvider: sessionProvider, sleep: sleep)
     }
 
     private func makeMockedSession(
@@ -1946,19 +2364,11 @@ private final class InMemorySessionStore: CompatibilityAccountsStoring {
 
 private final class InMemoryQueueStore: ScrobbleQueueStoring {
     let queueFileURL = URL(fileURLWithPath: "/tmp/listenscrobbler-test-queue.json")
-    private var tracks: [Track] = []
+    private let tracks: [Track]
     private var jobs: [ScrobbleSubmissionJob]?
 
     init(initialTracks: [Track] = []) {
         tracks = initialTracks
-    }
-
-    func load() -> [Track] {
-        tracks
-    }
-
-    func save(_ tracks: [Track]) {
-        self.tracks = tracks
     }
 
     func loadJobs() -> [ScrobbleSubmissionJob] {
@@ -1967,7 +2377,6 @@ private final class InMemoryQueueStore: ScrobbleQueueStoring {
 
     func saveJobs(_ jobs: [ScrobbleSubmissionJob]) {
         self.jobs = jobs
-        tracks = jobs.map(\.track)
     }
 }
 
