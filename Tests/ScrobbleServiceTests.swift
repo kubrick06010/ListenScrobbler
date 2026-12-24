@@ -122,6 +122,181 @@ final class ScrobbleServiceTests: XCTestCase {
     }
 
     @MainActor
+    func testPlayingNotificationAfterPauseContinuesTheSameListen() async throws {
+        // Given a 60s track (threshold 30s) that has played for 18s and is paused.
+        let monitor = TestMonitor()
+        let service = makePlaybackService(monitor: monitor)
+        let original = makePlayback(playedFor: 18)
+        monitor.emit(.trackStarted(original))
+        monitor.emit(.paused)
+        await settlePlayerEvents()
+
+        // When the player resumes, which it reports as a plain "Playing" notification.
+        monitor.emit(try playingNotification(sourceApp: "Apple Music"))
+        await settlePlayerEvents()
+
+        // Then the earlier play time and the original start are kept.
+        XCTAssertEqual(service.playbackState, "Playing")
+        XCTAssertEqual(service.currentTrack?.id, original.id, "A resume must not replace the current track.")
+        XCTAssertEqual(service.currentTrack?.startedAt, original.startedAt)
+        XCTAssertGreaterThanOrEqual(service.elapsedForCurrentTrack, 18)
+        XCTAssertTrue(service.queuedScrobbles.isEmpty, "18s is still below the 30s threshold.")
+    }
+
+    @MainActor
+    func testPausingAndResumingInstantlyDoesNotCountTheTrackEarly() async throws {
+        // Given a 60s track that has played for 18s, with its threshold timer running.
+        let monitor = TestMonitor()
+        let service = makePlaybackService(monitor: monitor)
+        monitor.emit(.trackStarted(makePlayback(playedFor: 18)))
+        await settlePlayerEvents()
+
+        // When a pause and a resume are delivered back to back.
+        monitor.emit(.paused)
+        monitor.emit(try playingNotification(sourceApp: "Apple Music"))
+        await settlePlayerEvents()
+
+        // Then the timer cancelled by the pause does not queue the track.
+        XCTAssertEqual(service.playbackState, "Playing")
+        XCTAssertTrue(service.queuedScrobbles.isEmpty, "18s is still below the 30s threshold.")
+    }
+
+    @MainActor
+    func testResumingAnAlreadyCountedLongTrackDoesNotQueueItTwice() async throws {
+        // Given a 10 minute track that passed its 4 minute threshold before being paused.
+        let monitor = TestMonitor()
+        let service = makePlaybackService(monitor: monitor)
+        let original = makePlayback(duration: 600, playedFor: 300)
+        monitor.emit(.trackStarted(original))
+        monitor.emit(.paused)
+        await settlePlayerEvents()
+
+        // When it resumes, plays long enough to pass the threshold again, and stops.
+        monitor.emit(try playingNotification(duration: 600, playedFor: 250, sourceApp: "Apple Music"))
+        monitor.emit(.stopped)
+        await settlePlayerEvents()
+
+        // Then there is one listen, dated when playback first started.
+        XCTAssertEqual(service.queuedScrobbles.map(\.startedAt), [original.startedAt])
+    }
+
+    @MainActor
+    func testAppleMusicAndITunesNotificationsForOneResumeKeepOneListen() async throws {
+        // Given a counted track paused before its end.
+        let monitor = TestMonitor()
+        let service = makePlaybackService(monitor: monitor)
+        let original = makePlayback(playedFor: 40)
+        monitor.emit(.trackStarted(original))
+        monitor.emit(.paused)
+        monitor.emit(.paused)
+        await settlePlayerEvents()
+
+        // When Music.app posts both of its notifications for a single resume.
+        monitor.emit(try playingNotification(sourceApp: "Apple Music"))
+        monitor.emit(try playingNotification(sourceApp: "iTunes"))
+        await settlePlayerEvents()
+
+        // Then the second one is not mistaken for a replay.
+        XCTAssertEqual(service.currentTrack?.id, original.id)
+        XCTAssertEqual(service.queuedScrobbles.map(\.id), [original.id])
+    }
+
+    @MainActor
+    func testAppleMusicAndITunesNotificationsForOneStartKeepTheFirstTrack() async throws {
+        // Given nothing is playing.
+        let monitor = TestMonitor()
+        let service = makePlaybackService(monitor: monitor)
+
+        // When Music.app posts both of its notifications for a new track.
+        monitor.emit(try playingNotification(sourceApp: "Apple Music"))
+        await settlePlayerEvents()
+        let firstID = service.currentTrack?.id
+        monitor.emit(try playingNotification(sourceApp: "iTunes"))
+        await settlePlayerEvents()
+
+        // Then the duplicate does not restart the track.
+        XCTAssertNotNil(firstID)
+        XCTAssertEqual(service.currentTrack?.id, firstID)
+        XCTAssertEqual(service.currentTrack?.sourceApp, "Apple Music")
+    }
+
+    @MainActor
+    func testRepeatOneCountsTheReplayAsANewListen() async throws {
+        // Given a track that has just played through to its end.
+        let monitor = TestMonitor()
+        let service = makePlaybackService(monitor: monitor)
+        let original = makePlayback(playedFor: 60)
+        monitor.emit(.trackStarted(original))
+        await settlePlayerEvents()
+
+        // When repeat-one starts it again without any pause.
+        monitor.emit(try playingNotification(sourceApp: "Apple Music"))
+        await settlePlayerEvents()
+
+        // Then the finished listen stays queued and a new one starts from zero.
+        XCTAssertEqual(service.queuedScrobbles.map(\.id), [original.id])
+        XCTAssertNotEqual(service.currentTrack?.id, original.id)
+        XCTAssertLessThan(service.elapsedForCurrentTrack, 5)
+    }
+
+    @MainActor
+    func testReplayingAFinishedTrackFromPausedStartsANewListen() async throws {
+        // Given a track that played through, after which the player reported a pause.
+        let monitor = TestMonitor()
+        let service = makePlaybackService(monitor: monitor)
+        let original = makePlayback(playedFor: 60)
+        monitor.emit(.trackStarted(original))
+        monitor.emit(.paused)
+        await settlePlayerEvents()
+
+        // When the user plays it again.
+        monitor.emit(try playingNotification(sourceApp: "Apple Music"))
+        await settlePlayerEvents()
+
+        // Then it is a replay, not a resume.
+        XCTAssertNotEqual(service.currentTrack?.id, original.id)
+        XCTAssertLessThan(service.elapsedForCurrentTrack, 5)
+    }
+
+    @MainActor
+    func testChangingTrackWhilePausedStartsTheNewTrackFromZero() async throws {
+        // Given a paused track below its threshold.
+        let monitor = TestMonitor()
+        let service = makePlaybackService(monitor: monitor)
+        monitor.emit(.trackStarted(makePlayback(playedFor: 20)))
+        monitor.emit(.paused)
+        await settlePlayerEvents()
+
+        // When a different track starts.
+        monitor.emit(try playingNotification(title: "Another Track", sourceApp: "Apple Music"))
+        await settlePlayerEvents()
+
+        // Then no play time carries over and the skipped track is not counted.
+        XCTAssertEqual(service.currentTrack?.title, "Another Track")
+        XCTAssertLessThan(service.elapsedForCurrentTrack, 5)
+        XCTAssertTrue(service.queuedScrobbles.isEmpty)
+    }
+
+    @MainActor
+    func testSameTrackStartedInAnotherPlayerIsNotAResume() async throws {
+        // Given a track paused in Apple Music.
+        let monitor = TestMonitor()
+        let service = makePlaybackService(monitor: monitor)
+        let original = makePlayback(playedFor: 20)
+        monitor.emit(.trackStarted(original))
+        monitor.emit(.paused)
+        await settlePlayerEvents()
+
+        // When Spotify starts the same track.
+        monitor.emit(try playingNotification(sourceApp: "Spotify"))
+        await settlePlayerEvents()
+
+        // Then it is a separate listen.
+        XCTAssertNotEqual(service.currentTrack?.id, original.id)
+        XCTAssertEqual(service.currentTrack?.sourceApp, "Spotify")
+    }
+
+    @MainActor
     func testFailedSubmitSchedulesRetryAndBackoff() async {
         let api = MockAPI(scrobbleFailuresRemaining: 1)
         let monitor = TestMonitor()
@@ -992,6 +1167,60 @@ final class ScrobbleServiceTests: XCTestCase {
             startedAt: .now,
             sourceApp: "Test"
         )
+    }
+
+    /// A playback session whose retries never fire, so queued listens stay visible.
+    @MainActor
+    private func makePlaybackService(monitor: TestMonitor) -> ScrobbleService {
+        let sleepLatch = SleepLatch()
+        return ScrobbleService(
+            api: MockAPI(),
+            listenBrainz: isolatedListenBrainzService(),
+            monitor: monitor,
+            sessionStore: InMemorySessionStore(),
+            queueStore: InMemoryQueueStore(),
+            sleepFunction: { _ in await sleepLatch.wait() }
+        )
+    }
+
+    /// Matches `playingNotification`; a start in the past stands in for time already played.
+    private func makePlayback(duration: TimeInterval = 60, playedFor seconds: TimeInterval) -> Track {
+        Track(
+            title: "Track",
+            artist: "Artist",
+            album: "Album",
+            duration: duration,
+            startedAt: Date().addingTimeInterval(-seconds),
+            sourceApp: "Apple Music"
+        )
+    }
+
+    private func playingNotification(
+        title: String = "Track",
+        duration: TimeInterval = 60,
+        playedFor seconds: TimeInterval = 0,
+        sourceApp: String
+    ) throws -> PlayerEvent {
+        try XCTUnwrap(
+            PlayerNotificationNormalizer.event(
+                from: [
+                    "Player State": "Playing",
+                    "Name": title,
+                    "Artist": "Artist",
+                    "Album": "Album",
+                    "Total Time": Int(duration * 1000)
+                ],
+                sourceApp: sourceApp,
+                metadataProvider: nil,
+                now: { Date().addingTimeInterval(-seconds) }
+            )
+        )
+    }
+
+    /// Player events are handled in main-actor tasks queued by the service.
+    @MainActor
+    private func settlePlayerEvents() async {
+        try? await Task.sleep(nanoseconds: 20_000_000)
     }
 
     private func isolatedListenBrainzService() -> ListenBrainzService {
