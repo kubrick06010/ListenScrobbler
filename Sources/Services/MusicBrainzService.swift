@@ -286,6 +286,144 @@ struct OpenMusicSearchResult: Identifiable, Equatable {
     let imageURL: String?
 }
 
+/// Spaces out requests to the MusicBrainz web service, which asks each client
+/// for at most one request per second and answers 503 to everything from an
+/// address that exceeds it:
+/// https://musicbrainz.org/doc/MusicBrainz_API/Rate_Limiting
+///
+/// Waiting requests are not served in arrival order. A lookup needs several
+/// requests, so in arrival order a screenful of history rows would hold up the
+/// track the user just started. The newest lookup goes first instead, and
+/// decorative requests go last.
+actor MusicBrainzRateLimiter {
+    /// The limit applies to the client as a whole, so every service instance
+    /// that reaches the network has to share this one.
+    static let shared = MusicBrainzRateLimiter()
+
+    /// For sessions that never reach MusicBrainz. Neither waits nor retries.
+    static let unthrottled = MusicBrainzRateLimiter(minimumInterval: 0, maximumRetries: 0)
+
+    /// Higher goes first. Set once per lookup, so that all of its requests keep
+    /// the same place; requests outside a lookup rank below every lookup.
+    @TaskLocal static var rank: UInt64 = 0
+
+    private struct Waiter {
+        let id: UUID
+        let rank: UInt64
+        let continuation: CheckedContinuation<Void, Error>
+    }
+
+    private let minimumInterval: TimeInterval
+    private let maximumRetries: Int
+    private let maximumBackoff: TimeInterval
+    private let now: @Sendable () -> TimeInterval
+    private let sleep: @Sendable (TimeInterval) async -> Void
+
+    private var nextSlot: TimeInterval = 0
+    private var waiters: [Waiter] = []
+    private var isDraining = false
+
+    var waitingRequestCount: Int { waiters.count }
+
+    init(
+        minimumInterval: TimeInterval = 1,
+        maximumRetries: Int = 2,
+        maximumBackoff: TimeInterval = 10,
+        now: @escaping @Sendable () -> TimeInterval = { ProcessInfo.processInfo.systemUptime },
+        sleep: @escaping @Sendable (TimeInterval) async -> Void = { seconds in
+            try? await Task.sleep(nanoseconds: UInt64(seconds * 1_000_000_000))
+        }
+    ) {
+        self.minimumInterval = minimumInterval
+        self.maximumRetries = maximumRetries
+        self.maximumBackoff = maximumBackoff
+        self.now = now
+        self.sleep = sleep
+    }
+
+    /// Runs `operation` ahead of the requests that are already waiting.
+    static func withNewestRank<T>(_ operation: () async throws -> T) async rethrows -> T {
+        try await $rank.withValue(DispatchTime.now().uptimeNanoseconds, operation: operation)
+    }
+
+    /// Returns when the caller may send one request. Throws as soon as the
+    /// calling task is cancelled, without using up a slot, and when the server
+    /// has asked for a longer pause than a user would wait for.
+    func waitForSlot() async throws {
+        try Task.checkCancellation()
+        guard minimumInterval > 0 else { return }
+        guard !isPausedTooLong else { throw Self.unavailable }
+
+        let id = UUID()
+        let rank = Self.rank
+        try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+                // Covers a cancellation that arrived before the waiter existed.
+                guard !Task.isCancelled else {
+                    continuation.resume(throwing: CancellationError())
+                    return
+                }
+                waiters.append(Waiter(id: id, rank: rank, continuation: continuation))
+                drainIfNeeded()
+            }
+        } onCancel: {
+            Task { await self.cancelWaiter(id) }
+        }
+    }
+
+    /// Records a 503 and reports whether the request should be tried again.
+    /// The pause applies to every request, because the server refuses the
+    /// client and not one particular URL.
+    func shouldRetry(attempt: Int, retryAfter: TimeInterval?) -> Bool {
+        guard minimumInterval > 0 else { return false }
+        let backoff = retryAfter ?? minimumInterval * pow(2, Double(attempt))
+        nextSlot = max(nextSlot, now() + backoff)
+        if isPausedTooLong {
+            let stranded = waiters
+            waiters = []
+            stranded.forEach { $0.continuation.resume(throwing: Self.unavailable) }
+            return false
+        }
+        return attempt < maximumRetries
+    }
+
+    private static let unavailable = MusicBrainzError.api(message: "MusicBrainz returned HTTP 503.")
+
+    private var isPausedTooLong: Bool {
+        nextSlot - now() > maximumBackoff
+    }
+
+    private func cancelWaiter(_ id: UUID) {
+        guard let index = waiters.firstIndex(where: { $0.id == id }) else { return }
+        waiters.remove(at: index).continuation.resume(throwing: CancellationError())
+    }
+
+    private func drainIfNeeded() {
+        guard !isDraining else { return }
+        isDraining = true
+        // The priority is explicit because this serves all waiters, not only
+        // the one that happened to start it.
+        Task(priority: .userInitiated) { await drain() }
+    }
+
+    private func drain() async {
+        while !waiters.isEmpty {
+            let delay = nextSlot - now()
+            guard delay <= 0 else {
+                // Waiters may come, go, or be overtaken during the sleep, so
+                // the next one is chosen only once the slot is available.
+                await sleep(delay)
+                continue
+            }
+            let highestRank = waiters.map(\.rank).max()
+            guard let index = waiters.firstIndex(where: { $0.rank == highestRank }) else { break }
+            nextSlot = now() + minimumInterval
+            waiters.remove(at: index).continuation.resume()
+        }
+        isDraining = false
+    }
+}
+
 final class MusicBrainzService {
     // ListenScrobbler treats MusicBrainz as the identity layer and supplements it
     // through the central anonymous resolver. Provider-specific models stay out
@@ -295,6 +433,7 @@ final class MusicBrainzService {
     private let sessionProvider: @Sendable () -> URLSession
     private let preferredAppLanguageCodes: () -> [String]
     private let artworkResolver: AnonymousArtworkResolver?
+    let rateLimiter: MusicBrainzRateLimiter
 
     // Resolved per request so a proxy change in Settings applies to the next
     // call instead of only after the app restarts.
@@ -302,12 +441,18 @@ final class MusicBrainzService {
         sessionProvider()
     }
 
+    /// - Parameter rateLimiter: Defaults to the shared limiter for
+    ///   `URLSession.shared`, and to none for any other session, because only
+    ///   tests pass a fixed session of their own. Anything else that reaches
+    ///   the network through a custom session has to pass `.shared`, or use the
+    ///   `sessionProvider` initialiser, which is always limited.
     convenience init(
         baseURL: URL = URL(string: "https://musicbrainz.org/ws/2")!,
         coverArtBaseURL: URL = URL(string: "https://coverartarchive.org/release")!,
         urlSession: URLSession = .shared,
         anonymousArtworkEnabled: Bool = true,
         artworkResolver: AnonymousArtworkResolver? = nil,
+        rateLimiter: MusicBrainzRateLimiter? = nil,
         preferredAppLanguageCodes: @escaping () -> [String] = {
             AppLocalization.effectiveLanguageIdentifiers
         }
@@ -318,6 +463,7 @@ final class MusicBrainzService {
             sessionProvider: { urlSession },
             anonymousArtworkEnabled: anonymousArtworkEnabled,
             artworkResolver: artworkResolver,
+            rateLimiter: rateLimiter ?? (urlSession === URLSession.shared ? .shared : .unthrottled),
             preferredAppLanguageCodes: preferredAppLanguageCodes
         )
     }
@@ -328,6 +474,7 @@ final class MusicBrainzService {
         sessionProvider: @escaping @Sendable () -> URLSession,
         anonymousArtworkEnabled: Bool = true,
         artworkResolver: AnonymousArtworkResolver? = nil,
+        rateLimiter: MusicBrainzRateLimiter = .shared,
         preferredAppLanguageCodes: @escaping () -> [String] = {
             AppLocalization.effectiveLanguageIdentifiers
         }
@@ -338,10 +485,17 @@ final class MusicBrainzService {
         self.artworkResolver = anonymousArtworkEnabled
             ? (artworkResolver ?? AnonymousArtworkResolver(sessionProvider: sessionProvider))
             : nil
+        self.rateLimiter = rateLimiter
         self.preferredAppLanguageCodes = preferredAppLanguageCodes
     }
 
     func lookup(track: String?, artist: String, release: String?) async throws -> OpenMusicEntityDetails {
+        try await MusicBrainzRateLimiter.withNewestRank {
+            try await resolveDetails(track: track, artist: artist, release: release)
+        }
+    }
+
+    private func resolveDetails(track: String?, artist: String, release: String?) async throws -> OpenMusicEntityDetails {
         // Run broad searches in parallel, but keep partial data when one open
         // endpoint is slow or unavailable. A single Cover Art/MusicBrainz miss
         // should not blank the whole dashboard.
@@ -352,6 +506,9 @@ final class MusicBrainzService {
         let broadRecording = try? await recordingResult.get()
         let resolvedArtist = try? await artistResult.get()
         let resolvedRelease = try? await releaseResult.get()
+        // Partial data is for failed endpoints. A cancelled lookup belongs to a
+        // skipped track, and its remains must not be shown for the next one.
+        try Task.checkCancellation()
         let resolvedRecording = coherentRecording(broadRecording, requestedArtist: artist, resolvedArtist: resolvedArtist)
         let selectedRelease = bestRelease(
             from: resolvedRecording?.releases,
@@ -373,6 +530,7 @@ final class MusicBrainzService {
         )
         let artistSupplement = await fetchArtistSupplement(from: artistIdentity)
         let releaseGroupWithRelations = await fetchReleaseGroupWithRelations(id: releaseGroupMBID)
+        try Task.checkCancellation()
         var primaryArtworkCandidates: [ArtworkResolutionCandidate] = []
         if let coverArtResolution {
             primaryArtworkCandidates.append(ArtworkResolutionCandidate(
@@ -433,6 +591,12 @@ final class MusicBrainzService {
             .sorted { $0.count > $1.count }
             .map(\.name)
             .uniqued()
+        let editorialInformation = await fetchEditorialInformation(
+            recording: resolvedRecording,
+            release: selectedRelease,
+            releaseGroup: releaseGroupWithRelations ?? selectedRelease?.releaseGroup
+        )
+        try Task.checkCancellation()
 
         return OpenMusicEntityDetails(
             trackName: track?.nilIfBlank ?? resolvedRecording?.title,
@@ -448,11 +612,7 @@ final class MusicBrainzService {
             artistSummary: artistSupplement.summary,
             artistSummaryURL: artistSupplement.summaryURL,
             artistSummaryLanguageCode: artistSupplement.summaryLanguageCode,
-            editorialInformation: await fetchEditorialInformation(
-                recording: resolvedRecording,
-                release: selectedRelease,
-                releaseGroup: releaseGroupWithRelations ?? selectedRelease?.releaseGroup
-            ),
+            editorialInformation: editorialInformation,
             artistBeginDate: artistIdentity?.lifeSpan?.begin?.nilIfBlank,
             artistEndDate: artistIdentity?.lifeSpan?.end?.nilIfBlank,
             artistEnded: artistIdentity?.lifeSpan?.ended,
@@ -477,11 +637,21 @@ final class MusicBrainzService {
         let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return [] }
 
+        return try await MusicBrainzRateLimiter.withNewestRank {
+            try await searchResults(query: trimmed, kind: kind, limit: limit)
+        }
+    }
+
+    private func searchResults(
+        query: String,
+        kind: OpenMusicSearchKind,
+        limit: Int
+    ) async throws -> [OpenMusicSearchResult] {
         switch kind {
         case .recording:
             let response: RecordingSearchResponse = try await search(
                 entity: "recording",
-                query: trimmed,
+                query: query,
                 includes: "artist-credits+releases+tags",
                 limit: limit
             )
@@ -489,7 +659,7 @@ final class MusicBrainzService {
         case .artist:
             let response: ArtistSearchResponse = try await search(
                 entity: "artist",
-                query: trimmed,
+                query: query,
                 includes: "tags+url-rels",
                 limit: limit
             )
@@ -497,7 +667,7 @@ final class MusicBrainzService {
         case .release:
             let response: ReleaseSearchResponse = try await search(
                 entity: "release",
-                query: trimmed,
+                query: query,
                 includes: "artist-credits+tags",
                 limit: limit
             )
@@ -517,14 +687,7 @@ final class MusicBrainzService {
     }
 
     private func fetchCoverArt(url: URL) async throws -> String? {
-        var request = URLRequest(url: url)
-        request.setValue("ListenScrobbler/0.1.0 ( https://github.com/listenscrobbler )", forHTTPHeaderField: "User-Agent")
-        request.setValue("application/json", forHTTPHeaderField: "Accept")
-
-        let (data, response) = try await urlSession.data(for: request)
-        guard let http = response as? HTTPURLResponse else {
-            throw MusicBrainzError.invalidResponse
-        }
+        let (data, http) = try await get(url)
         guard (200..<300).contains(http.statusCode) else {
             throw MusicBrainzError.api(message: "Cover Art Archive returned HTTP \(http.statusCode).")
         }
@@ -704,14 +867,7 @@ final class MusicBrainzService {
         ]
         guard let url = components?.url else { throw MusicBrainzError.invalidResponse }
 
-        var request = URLRequest(url: url)
-        request.setValue("ListenScrobbler/0.1.0 ( https://github.com/listenscrobbler )", forHTTPHeaderField: "User-Agent")
-        request.setValue("application/json", forHTTPHeaderField: "Accept")
-
-        let (data, response) = try await urlSession.data(for: request)
-        guard let http = response as? HTTPURLResponse else {
-            throw MusicBrainzError.invalidResponse
-        }
+        let (data, http) = try await get(url)
         guard (200..<300).contains(http.statusCode) else {
             throw MusicBrainzError.api(message: "MusicBrainz returned HTTP \(http.statusCode).")
         }
@@ -770,18 +926,50 @@ final class MusicBrainzService {
     }
 
     private func fetchJSON<T: Decodable>(url: URL) async throws -> T {
-        var request = URLRequest(url: url)
-        request.setValue("ListenScrobbler/0.1.0 ( https://github.com/listenscrobbler )", forHTTPHeaderField: "User-Agent")
-        request.setValue("application/json", forHTTPHeaderField: "Accept")
-
-        let (data, response) = try await urlSession.data(for: request)
-        guard let http = response as? HTTPURLResponse else {
-            throw MusicBrainzError.invalidResponse
-        }
+        let (data, http) = try await get(url)
         guard (200..<300).contains(http.statusCode) else {
             throw MusicBrainzError.api(message: AppLocalization.string("Open metadata endpoint returned HTTP \(http.statusCode)."))
         }
         return try JSONDecoder().decode(T.self, from: data)
+    }
+
+    static func userAgent(version: String?) -> String {
+        "ListenScrobbler/\(version?.nilIfBlank ?? "dev") ( https://github.com/listenscrobbler )"
+    }
+
+    private static let installedUserAgent = userAgent(
+        version: Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String
+    )
+
+    /// Sends every request of this service. Only the MusicBrainz web service is
+    /// rate limited; artwork, Wikidata and Wikipedia have their own hosts.
+    private func get(_ url: URL) async throws -> (Data, HTTPURLResponse) {
+        var request = URLRequest(url: url)
+        request.setValue(Self.installedUserAgent, forHTTPHeaderField: "User-Agent")
+        request.setValue("application/json", forHTTPHeaderField: "Accept")
+
+        let isRateLimited = url.host == baseURL.host
+        var attempt = 0
+        while true {
+            if isRateLimited {
+                try await rateLimiter.waitForSlot()
+            }
+            let (data, response) = try await urlSession.data(for: request)
+            guard let http = response as? HTTPURLResponse else {
+                throw MusicBrainzError.invalidResponse
+            }
+            guard isRateLimited, http.statusCode == 503,
+                  await rateLimiter.shouldRetry(attempt: attempt, retryAfter: Self.retryAfter(from: http)) else {
+                return (data, http)
+            }
+            attempt += 1
+        }
+    }
+
+    private static func retryAfter(from response: HTTPURLResponse) -> TimeInterval? {
+        response.value(forHTTPHeaderField: "Retry-After")
+            .flatMap(TimeInterval.init)
+            .flatMap { $0.isFinite && $0 >= 0 ? $0 : nil }
     }
 
     private func fetchArtistSupplement(from artist: MusicBrainzArtist?) async -> MusicBrainzArtistSupplement {
