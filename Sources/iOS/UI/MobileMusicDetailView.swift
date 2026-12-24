@@ -1,5 +1,6 @@
 import ListenScrobblerCore
 import SwiftUI
+import WidgetKit
 
 struct MobileMusicDetailView: View {
     @EnvironmentObject private var listeningStore: MobileListeningStore
@@ -8,6 +9,7 @@ struct MobileMusicDetailView: View {
     @State private var errorMessage: String?
     @State private var isLoading = false
     @State private var biography: MobileArtistBiography?
+    @State private var actionError: String?
 
     var body: some View {
         ScrollView {
@@ -48,6 +50,7 @@ struct MobileMusicDetailView: View {
         .task(id: seed.id) {
             await load()
         }
+        .mobileActionErrorAlert($actionError)
         .sheet(item: $biography) { item in
             MobileArtistBiographyView(item: item)
         }
@@ -62,15 +65,17 @@ struct MobileMusicDetailView: View {
                     .font(.caption.weight(.semibold))
                     .foregroundStyle(.secondary)
 
-                Text(detail?.trackName ?? detail?.releaseName ?? seed.displayTitle)
+                Text(headerTitle)
                     .font(.title2.bold())
                     .fixedSize(horizontal: false, vertical: true)
 
-                Text(detail?.artistName ?? seed.artistName)
-                    .font(.headline)
-                    .foregroundStyle(.secondary)
+                if seed.kind != .artist {
+                    Text(detail?.artistName ?? seed.artistName)
+                        .font(.headline)
+                        .foregroundStyle(.secondary)
+                }
 
-                if let release = detail?.releaseName ?? seed.releaseName {
+                if seed.kind == .track, let release = detail?.releaseName ?? seed.releaseName {
                     Text(release)
                         .font(.subheadline)
                         .foregroundStyle(.tertiary)
@@ -98,26 +103,25 @@ struct MobileMusicDetailView: View {
     private var actionButtons: some View {
         Group {
             Button {
-                Task { _ = await listeningStore.love(resolvedSeed) }
+                perform { await listeningStore.love(resolvedSeed) }
             } label: {
                 Label("Love", systemImage: "heart.fill")
             }
             .disabled(!canSendFeedback)
 
             Button {
-                Task { _ = await listeningStore.unlove(resolvedSeed) }
+                perform { await listeningStore.unlove(resolvedSeed) }
             } label: {
                 Label("Unlove", systemImage: "heart.slash")
             }
             .disabled(!canSendFeedback)
 
             Button {
-                Task {
+                perform {
                     if listeningStore.isCurrentPin(resolvedSeed) {
-                        _ = await listeningStore.unpinCurrent()
-                    } else {
-                        _ = await listeningStore.pin(resolvedSeed)
+                        return await listeningStore.unpinCurrent()
                     }
+                    return await listeningStore.pin(resolvedSeed)
                 }
             } label: {
                 if listeningStore.isCurrentPin(resolvedSeed) {
@@ -224,6 +228,14 @@ struct MobileMusicDetailView: View {
         }
     }
 
+    private var headerTitle: String {
+        switch seed.kind {
+        case .track: return detail?.trackName ?? seed.displayTitle
+        case .release: return detail?.releaseName ?? seed.displayTitle
+        case .artist: return detail?.artistName ?? seed.displayTitle
+        }
+    }
+
     private var headerArtworkURL: String? {
         switch seed.kind {
         case .artist:
@@ -251,6 +263,16 @@ struct MobileMusicDetailView: View {
                 ? (detail.artistArtworkResolution ?? seed.artworkResolution)
                 : (detail.artworkResolution ?? detail.artistArtworkResolution ?? seed.artworkResolution)
         )
+    }
+
+    private func perform(_ action: @escaping () async -> Bool) {
+        Task {
+            if await action() {
+                WidgetCenter.shared.reloadAllTimelines()
+            } else {
+                actionError = listeningStore.listenActionStatus
+            }
+        }
     }
 
     private var canSendFeedback: Bool {
